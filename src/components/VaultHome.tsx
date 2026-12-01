@@ -15,7 +15,7 @@ import {
   ensureWritePermission,
   downloadVaultFile
 } from "@/services/storage/file-storage";
-import type { Secret } from "@/types/vault";
+import type { Secret, SecretCategory } from "@/types/vault";
 import {
   readRecentVaults,
   writeRecentVaults,
@@ -26,6 +26,15 @@ import { deletePersistentFileHandle, savePersistentFileHandle } from "@/services
 
 type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
 
+const categoryFilterLabels: Record<SecretCategory, string> = {
+  Password: "Passwords",
+  "API Key": "API Keys",
+  Database: "Databases",
+  "SSH Key": "SSH Keys",
+  "Private Note": "Notes",
+  Other: "Other"
+};
+
 export default function VaultHome() {
   const service = useRef(new VaultService());
   const fileHandle = useRef<VaultFileHandle | null>(null);
@@ -34,12 +43,13 @@ export default function VaultHome() {
 
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
-  const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [editingSecret, setEditingSecret] = useState<Secret | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<Secret | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [password, setPassword] = useState("");
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<SecretCategory | "All">("All");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [showValues, setShowValues] = useState<Record<string, boolean>>({});
@@ -126,6 +136,7 @@ export default function VaultHome() {
       setShowValues((old) => ({ ...old, [secretId]: true }));
     } else if (action === "delete" && secretId) {
       service.current.deleteSecret(secretId);
+      setHasUnsavedChanges(true);
       setSecrets(service.current.getSecrets());
       setShowValues((old) => {
         const next = { ...old };
@@ -352,13 +363,16 @@ export default function VaultHome() {
       const permitted = await ensureWritePermission(handle);
       if (!permitted) {
         downloadVaultFile(content);
+        setHasUnsavedChanges(false);
         return "Write permission was not granted; an encrypted export was downloaded instead.";
       }
       await writePhysicalVault(handle, content);
+      setHasUnsavedChanges(false);
       return "Vault saved successfully.";
     }
 
     downloadVaultFile(content);
+    setHasUnsavedChanges(false);
     return "An encrypted export started. Save it and replace your previous file.";
   }
 
@@ -386,6 +400,7 @@ export default function VaultHome() {
       service.current.addSecret(secret);
       showToast("New secret added. Save the vault to persist your changes.");
     }
+    setHasUnsavedChanges(true);
     setSecrets(service.current.getSecrets());
     return true;
   }
@@ -395,9 +410,9 @@ export default function VaultHome() {
     setEditingSecret(null);
   }
 
-  function deleteSecret(id: string) {
-    const secret = secrets.find((item) => item.id === id);
-    if (secret) setDeleteCandidate(secret);
+  function requestSecretDeletion(secret: Secret) {
+    closeSecretDialog();
+    setDeleteCandidate(secret);
   }
 
   function lockVault() {
@@ -416,19 +431,24 @@ export default function VaultHome() {
     setSecrets([]);
     setPassword("");
     setSearch("");
+    setCategoryFilter("All");
     setShowValues({});
     setScreen("home");
     setIsAddDialogOpen(false);
-    setIsSaveDialogOpen(false);
     setEditingSecret(null);
     setDeleteCandidate(null);
+    setHasUnsavedChanges(false);
     showToast("Vault locked.");
   }
 
+  const presentCategories = Array.from(new Set(secrets.map((secret) => secret.category)));
+  const showCategoryFilters = secrets.length > 0;
+  const activeCategoryFilter = presentCategories.includes(categoryFilter as SecretCategory) ? categoryFilter : "All";
   const filtered = secrets.filter((secret) =>
     `${secret.title} ${secret.category} ${secret.username ?? ""}`
       .toLowerCase()
-      .includes(search.toLowerCase())
+      .includes(search.toLowerCase()) &&
+    (!showCategoryFilters || activeCategoryFilter === "All" || secret.category === activeCategoryFilter)
   );
 
   if (screen === "dashboard") {
@@ -442,8 +462,8 @@ export default function VaultHome() {
                 : "Confirm access";
 
     return (
-      <main className="mx-auto w-full max-w-5xl px-3 py-6 sm:px-6 sm:py-8">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+      <main className={`mx-auto w-full max-w-5xl px-3 pt-6 pb-16 sm:px-6 sm:py-8 ${hasUnsavedChanges ? "pb-28" : ""}`}>
+        <header className="mb-8 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <span className="brand-mark">S</span>
@@ -452,16 +472,24 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row">
-            <button disabled={busy} onClick={() => {
-              setIsSaveDialogOpen(true);
-            }} className="button-primary w-full sm:w-auto">Save changes</button>
-            <button disabled={busy} onClick={lockVault} className="button-secondary w-full sm:w-auto">Lock vault <span aria-hidden>↗</span></button>
-          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={lockVault}
+            aria-label="Log out"
+            title="Log out"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
+              <path d="M10 17l5-5-5-5" />
+              <path d="M15 12H3" />
+              <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
+            </svg>
+          </button>
         </header>
 
-        <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-          <strong>Encrypted local file.</strong> Your secrets are encrypted in the browser before they are written to your selected vault file. This app does not upload vault contents to a server.
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          <strong>Encrypted in your browser.</strong> This app never uploads vault contents.
         </div>
 
         <div className="mb-6 rounded-xl border border-slate-200 bg-white p-4">
@@ -486,59 +514,59 @@ export default function VaultHome() {
           )}
         </div>
 
-        <section className="mx-auto max-w-4xl">
-          <div className="card">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="font-semibold">Saved secrets</h2>
-                <p className="text-sm text-slate-500">Search by title, category or username.</p>
-              </div>
-              <input className="field w-full sm:max-w-xs" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." />
-            </div>
-            <div className="mt-4 space-y-3">
-              {filtered.length === 0 && <p className="rounded-lg bg-slate-50 p-5 text-center text-sm text-slate-500">No secrets found. Add your first secret using the + button.</p>}
-              {filtered.map((secret) => (
-                <article key={secret.id} className="rounded-xl border border-slate-200 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="truncate font-semibold">{secret.title}</h3>
-                      <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
-                    </div>
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSecret(secret);
-                          setIsAddDialogOpen(true);
-                        }}
-                        className="button-small"
-                        aria-label={`Edit ${secret.title}`}
-                      >Edit</button>
-                      <button onClick={() => deleteSecret(secret.id)} className="min-h-10 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50">Delete</button>
-                    </div>
-                  </div>
-                  {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
-                  <div className="mt-2 min-w-0">
-                    <code className="block w-full break-all rounded-lg bg-slate-50 px-3 py-2 text-sm">
-                      {showValues[secret.id] ? secret.password : "••••••••••••"}
-                    </code>
-                    <div className="mt-2 flex justify-end gap-2">
-                      <button className="button-small" onClick={() => {
-                        if (showValues[secret.id]) {
-                          setShowValues((old) => ({ ...old, [secret.id]: false }));
-                        } else {
-                          void requestGate("reveal", secret.id);
-                        }
-                      }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                      <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
-                    </div>
-                  </div>
-                  {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
-                  {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
-                </article>
+        <section className="mx-auto w-full space-y-3">
+          <input className="field w-full" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." aria-label="Search secrets" />
+          {showCategoryFilters && (
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter secrets by category">
+              {(["All", ...presentCategories] as Array<SecretCategory | "All">).map((category) => (
+                <button
+                  key={category}
+                  type="button"
+                  aria-pressed={activeCategoryFilter === category}
+                  onClick={() => setCategoryFilter(category)}
+                  className={`min-h-9 rounded-full px-4 text-sm font-medium transition ${activeCategoryFilter === category ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"}`}
+                >{category === "All" ? "All" : categoryFilterLabels[category]}</button>
               ))}
             </div>
-          </div>
+          )}
+          {filtered.length === 0 && <p className="rounded-xl bg-white p-5 text-center text-sm text-slate-500">{secrets.length === 0 ? "No secrets yet. Add your first secret using the + button." : "No secrets match your search or category."}</p>}
+          {filtered.map((secret) => (
+            <article key={secret.id} className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex gap-2">
+                  <h3 className="truncate font-semibold m-auto">{secret.title}</h3>
+                  <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSecret(secret);
+                    setIsAddDialogOpen(true);
+                  }}
+                  className="button-small"
+                  aria-label={`Edit ${secret.title}`}
+                >Edit</button>
+              </div>
+              {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
+              <div className="mt-2 min-w-0">
+                <code className="block w-full break-all rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                  {showValues[secret.id] ? secret.password : "••••••••••••"}
+                </code>
+                <div className="mt-2 flex justify-end gap-2">
+                  <button className="button-secondary" onClick={() => {
+                    if (showValues[secret.id]) {
+                      setShowValues((old) => ({ ...old, [secret.id]: false }));
+                    } else {
+                      void requestGate("reveal", secret.id);
+                    }
+                  }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                  <button className="button-primary" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                </div>
+              </div>
+              {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
+              {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
+            </article>
+          ))}
         </section>
 
         <button
@@ -549,7 +577,7 @@ export default function VaultHome() {
             setIsAddDialogOpen(true);
           }}
           aria-label="Add a secret"
-          className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:bottom-8 sm:right-8"
+          className={`fixed right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:right-8 ${hasUnsavedChanges ? "bottom-24 sm:bottom-24" : "bottom-5 sm:bottom-8"}`}
         >
           <span aria-hidden="true">+</span>
         </button>
@@ -567,39 +595,8 @@ export default function VaultHome() {
                 initialSecret={editingSecret ?? undefined}
                 onAdd={addSecret}
                 onCancel={closeSecretDialog}
+                onDelete={requestSecretDeletion}
               />
-            </div>
-          </div>
-        )}
-
-        {isSaveDialogOpen && (
-          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
-            <div role="dialog" aria-modal="true" aria-labelledby="save-dialog-title" className="card max-h-[calc(100dvh-1.5rem)] w-full max-w-md space-y-4 overflow-y-auto shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h2 id="save-dialog-title" className="text-lg font-semibold">Save your changes</h2>
-                  <p className="mt-1 text-sm text-slate-500">Changes stay in memory until you save the encrypted vault file.</p>
-                </div>
-                <button type="button" disabled={busy} onClick={() => setIsSaveDialogOpen(false)} className="button-small" aria-label="Close save dialog">Close</button>
-              </div>
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  if (await saveVault()) setIsSaveDialogOpen(false);
-                }}
-                className="button-primary w-full"
-              >
-                {busy ? "Saving..." : "Save encrypted vault"}
-              </button>
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  if (await downloadVaultFileFromCurrent()) setIsSaveDialogOpen(false);
-                }}
-                className="button-secondary w-full"
-              >
-                Export another copy
-              </button>
             </div>
           </div>
         )}
@@ -718,25 +715,19 @@ export default function VaultHome() {
             </form>
           </div>
         )}
+        {hasUnsavedChanges && (
+          <div className="save-bar fixed inset-x-0 bottom-0 z-20 border border-slate-700 bg-slate-900 text-white shadow-[0_-8px_24px_rgba(16,24,40,.12)]">
+            <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+              <p className="min-w-0 truncate text-sm font-medium text-white"><span aria-hidden="true" className="mr-2 inline-block h-2 w-2 rounded-full bg-amber-400" />Unsaved changes</p>
+              <button type="button" disabled={busy} onClick={() => void saveVault()} className="button-secondary min-h-9 shrink-0 border-white bg-white px-5 py-1.5 text-slate-900">
+                {busy ? "Saving..." : "Save"}
+              </button>
+            </div>
+          </div>
+        )}
         <Toast toast={toast} onDismiss={dismissToast} />
       </main>
     );
-  }
-
-  async function downloadVaultFileFromCurrent(): Promise<boolean> {
-    if (busy) return false;
-    setBusy(true);
-    try {
-      const content = await service.current.save();
-      downloadVaultFile(content);
-      showToast("Encrypted export started.", "warning");
-      return true;
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Export failed.", "error");
-      return false;
-    } finally {
-      setBusy(false);
-    }
   }
 
   return (

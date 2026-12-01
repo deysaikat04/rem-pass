@@ -117,6 +117,12 @@ button:disabled {
   box-shadow: 0 8px 18px rgba(23, 27, 46, .18);
 }
 
+.save-bar {
+  margin: 0.5rem;
+  border-radius: 16px;
+  padding: 0.375rem 0.75rem max(0.375rem, env(safe-area-inset-bottom));
+}
+
 @media (max-width: 639px) {
   .card {
     padding: 16px;

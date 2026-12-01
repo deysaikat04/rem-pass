@@ -11,10 +11,12 @@ const categories: SecretCategory[] = [
 export default function SecretForm({
   onAdd,
   onCancel,
+  onDelete,
   initialSecret
 }: {
   onAdd: (secret: Secret) => Promise<boolean>;
   onCancel?: () => void;
+  onDelete?: (secret: Secret) => void;
   initialSecret?: Secret;
 }) {
   const [title, setTitle] = useState(initialSecret?.title ?? "");
@@ -68,7 +70,7 @@ export default function SecretForm({
           <p className="mt-1 text-sm text-slate-500">This entry is encrypted when you save the vault.</p>
         </div>
         {onCancel && (
-          <button type="button" disabled={busy} onClick={onCancel} className="button-small" aria-label="Close add secret dialog">
+          <button type="button" disabled={busy} onClick={onCancel} className="button-small" aria-label={initialSecret ? "Close edit secret dialog" : "Close add secret dialog"}>
             Close
           </button>
         )}
@@ -101,7 +103,14 @@ export default function SecretForm({
           <textarea className="field min-h-20" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional private details..." />
         </label>
       </div>
-      <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? (initialSecret ? "Saving..." : "Adding...") : (initialSecret ? "Save changes" : "Add to vault")}</button>
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+        {initialSecret && onDelete ? (
+          <button type="button" disabled={busy} onClick={() => onDelete(initialSecret)} className="min-h-11 rounded-lg px-4 text-sm font-semibold text-rose-700 hover:bg-rose-50">
+            Delete secret
+          </button>
+        ) : <span />}
+        <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? (initialSecret ? "Saving..." : "Adding...") : (initialSecret ? "Save changes" : "Add to vault")}</button>
+      </div>
     </form>
   );
 }

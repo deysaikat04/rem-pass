@@ -1,6 +1,6 @@
 import type { Secret, VaultFile, VaultPayload } from "@/types/vault";
 import { fromBase64, toBase64 } from "../crypto/encoding";
-import { decryptBytes, encryptBytes, importAesKey, textToBytes, bytesToText } from "../crypto/encryption";
+import { decryptBytes, encryptBytes, importAesKey, textToBytes, bytesToText, toArrayBuffer } from "../crypto/encryption";
 import { deriveKek, KDF_CONFIG, randomBytes } from "../crypto/key-derivation";
 
 const aad = (vaultId: string, purpose: "key-envelope" | "payload") =>
@@ -359,7 +359,7 @@ export class VaultService {
 }
 
 async function fingerprintKey(key: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", key));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(key)));
 }
 
 function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {
