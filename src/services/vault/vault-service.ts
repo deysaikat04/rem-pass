@@ -118,7 +118,7 @@ export class VaultService {
     return this.vault.vaultId;
   }
 
-  get hasAccessPassword(): boolean {
+  get hasAccessPin(): boolean {
     return Boolean(this.payload?.accessControl);
   }
 
@@ -241,19 +241,19 @@ export class VaultService {
     rawKek.fill(0);
   }
 
-  async setAccessPassword(password: string): Promise<void> {
+  async setAccessPin(password: string): Promise<void> {
     if (!this.vault || !this.payload || !this.masterPasswordFingerprint) {
       throw new Error("Vault is locked.");
     }
-    if (password.length < 12) {
-      throw new Error("Use an access password with at least 12 characters.");
+    if (password.length < 6) {
+      throw new Error("Use a PIN with at least 6 characters.");
     }
 
     const masterCandidate = await deriveKek(password, fromBase64(this.vault.kdf.salt));
     const candidateFingerprint = await fingerprintKey(masterCandidate);
     masterCandidate.fill(0);
     if (constantTimeEqual(candidateFingerprint, this.masterPasswordFingerprint)) {
-      throw new Error("The access password must be different from the master password.");
+      throw new Error("The PIN must be different from the master password.");
     }
 
     const salt = randomBytes(16);
@@ -267,7 +267,7 @@ export class VaultService {
     };
   }
 
-  async verifyAccessPassword(password: string): Promise<boolean> {
+  async verifyAccessPin(password: string): Promise<boolean> {
     if (!this.payload?.accessControl) return false;
     const accessControl = this.payload.accessControl;
     const salt = fromBase64(accessControl.salt);
@@ -278,7 +278,7 @@ export class VaultService {
     return constantTimeEqual(actual, expected);
   }
 
-  async resetAccessPassword(masterPassword: string, nextAccessPassword: string): Promise<void> {
+  async resetAccessPin(masterPassword: string, nextAccessPassword: string): Promise<void> {
     if (!this.vault || !this.dek || !this.payload) {
       throw new Error("Vault is locked.");
     }
@@ -304,7 +304,7 @@ export class VaultService {
     rawDek.fill(0);
     this.masterPasswordFingerprint = await fingerprintKey(rawKek);
     rawKek.fill(0);
-    await this.setAccessPassword(nextAccessPassword);
+    await this.setAccessPin(nextAccessPassword);
   }
 
   async save(): Promise<string> {

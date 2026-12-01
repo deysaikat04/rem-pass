@@ -5,9 +5,10 @@ Short orientation for coding tasks. Source code and `README.md` remain authorita
 ## Project at a glance
 
 - Next.js 14 App Router, React 18, TypeScript strict mode, Tailwind CSS.
-- Local-first encrypted secret vault. There is no backend, database, IndexedDB, or cloud sync. LocalStorage holds up to 10 recent vault filenames and public vault IDs only.
+- Local-first encrypted secret vault. There is no backend, database, IndexedDB, or cloud sync. LocalStorage holds up to 10 recent vault filenames/public IDs and per-vault PIN-prompt preferences only.
 - Browser crypto uses Argon2id (`hash-wasm`) to derive a key-encryption key and AES-256-GCM to encrypt the data-encryption key and vault payload.
-- The first time a vault is entered, the user creates a separate access password. Its salted Argon2id verifier is stored inside the encrypted payload and gates add/reveal/copy/delete UI actions; this is not a second encryption layer. Creating or resetting it immediately writes the encrypted vault or exports an updated file.
+- The first time a vault is entered, the user creates a separate PIN (minimum 6 characters). Its salted Argon2id verifier is stored inside the encrypted payload and gates reveal/copy/delete actions, but not adding secrets; this is not a second encryption layer. Creating or resetting it immediately writes the encrypted vault or exports an updated file.
+- By default, reveal/copy/delete prompt for the PIN. A per-vault preference can skip those prompts on this device; LocalStorage stores only that boolean preference, never the PIN.
 - Vault data is held in memory while unlocked, then serialized to a user-selected `.vault` file or downloaded for import/export workflows.
 - Production PWA support is implemented with `public/manifest.webmanifest`, `public/sw.js`, an offline fallback page, and a service-worker registration component. Its cache allowlist excludes vault/user data; app icons are not included.
 - This is an MVP, not an audited password manager. Security claims and operating guidance are in `README.md`.
@@ -34,7 +35,7 @@ Recent vault selection is remembered between visits, but browser file access is 
 ## Invariants to preserve
 
 - Keep all secret fields inside the encrypted payload; envelope metadata (including format/version, vault ID, KDF settings and salt) is visible.
-- The access password is a user-interface action gate. Do not describe it as additional file encryption; the master password remains the file's cryptographic protection.
+- The PIN is a user-interface action gate. Do not describe it as additional file encryption; the master password remains the file's cryptographic protection.
 - AES-GCM uses a fresh 12-byte IV per encryption and authenticates purpose- and vault-specific AAD (`SECRET_VAULT:1:<vaultId>:<purpose>`). Keep key-envelope and payload purposes distinct.
 - The DEK is random; the Argon2id-derived key encrypts the DEK. Current KDF settings are 64 MiB, 3 iterations, parallelism 1; format validation currently requires these exact values.
 - Validate untrusted imported JSON and bound file/payload sizes before expensive processing. Keep format version changes explicit and compatible with migration needs.

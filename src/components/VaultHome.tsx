@@ -18,8 +18,9 @@ import {
   writeRecentVaults,
   type RecentVault
 } from "@/services/storage/recent-vaults";
+import { setSkipPinPrompts as persistSkipPinPrompts, shouldSkipPinPrompts } from "@/services/storage/pin-preferences";
 
-type GateAction = "setup" | "add" | "reveal" | "delete" | "copy" | "reset";
+type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
 
 export default function VaultHome() {
   const service = useRef(new VaultService());
@@ -41,8 +42,8 @@ export default function VaultHome() {
   const [gateConfirmation, setGateConfirmation] = useState("");
   const [resetMasterPassword, setResetMasterPassword] = useState("");
   const [gateError, setGateError] = useState("");
-  const [pendingSecret, setPendingSecret] = useState<Secret | null>(null);
   const [pendingSecretId, setPendingSecretId] = useState<string | null>(null);
+  const [skipPinPrompts, setSkipPinPrompts] = useState(false);
   const gateResolver = useRef<((authorized: boolean) => void) | null>(null);
   const resumeActionAfterReset = useRef<GateAction | null>(null);
 
@@ -76,7 +77,11 @@ export default function VaultHome() {
   }
 
   function requestGate(action: Exclude<GateAction, "setup" | "reset">, secretId?: string): Promise<boolean> {
-    if (!service.current.hasAccessPassword || gateResolver.current) return Promise.resolve(false);
+    if (!service.current.hasAccessPin || gateResolver.current) return Promise.resolve(false);
+    if (skipPinPrompts) {
+      applyAuthorizedAction(action, secretId);
+      return Promise.resolve(true);
+    }
     setPendingSecretId(secretId ?? null);
     setGatePassword("");
     setGateConfirmation("");
@@ -95,29 +100,24 @@ export default function VaultHome() {
     setGateConfirmation("");
     setResetMasterPassword("");
     setGateError("");
-    setPendingSecret(null);
     setPendingSecretId(null);
     resolve?.(authorized);
   }
 
-  function applyAuthorizedAction(action: Exclude<GateAction, "setup" | "reset">) {
-    if (action === "add" && pendingSecret) {
-      service.current.addSecret(pendingSecret);
-      setSecrets(service.current.getSecrets());
-      setMessage("Secret added. Save the vault to persist your changes.");
-    } else if (action === "reveal" && pendingSecretId) {
-      setShowValues((old) => ({ ...old, [pendingSecretId]: true }));
-    } else if (action === "delete" && pendingSecretId) {
-      service.current.deleteSecret(pendingSecretId);
+  function applyAuthorizedAction(action: Exclude<GateAction, "setup" | "reset">, secretId = pendingSecretId) {
+    if (action === "reveal" && secretId) {
+      setShowValues((old) => ({ ...old, [secretId]: true }));
+    } else if (action === "delete" && secretId) {
+      service.current.deleteSecret(secretId);
       setSecrets(service.current.getSecrets());
       setShowValues((old) => {
         const next = { ...old };
-        delete next[pendingSecretId];
+        delete next[secretId];
         return next;
       });
       setMessage("Secret deleted. Save the vault to persist the change.");
-    } else if (action === "copy" && pendingSecretId) {
-      const secret = service.current.getSecrets().find((item) => item.id === pendingSecretId);
+    } else if (action === "copy" && secretId) {
+      const secret = service.current.getSecrets().find((item) => item.id === secretId);
       if (secret?.password) {
         void navigator.clipboard.writeText(secret.password)
           .then(() => setMessage("Secret copied. Remember to clear your clipboard."))
@@ -128,16 +128,16 @@ export default function VaultHome() {
 
   async function submitGate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const action = gateAction ?? (service.current.hasAccessPassword ? null : "setup");
+    const action = gateAction ?? (service.current.hasAccessPin ? null : "setup");
     if (!action) return;
 
     if (action === "setup" || action === "reset") {
       if (gatePassword !== gateConfirmation) {
-        setGateError("The access passwords do not match.");
+        setGateError("The PINs do not match.");
         return;
       }
-      if (gatePassword.length < 12) {
-        setGateError("Use an access password with at least 12 characters.");
+      if (gatePassword.length < 6) {
+        setGateError("Use a PIN with at least 6 characters.");
         return;
       }
     }
@@ -147,9 +147,9 @@ export default function VaultHome() {
     try {
       if (action === "setup") {
         setGateAction("setup");
-        await service.current.setAccessPassword(gatePassword);
+        await service.current.setAccessPin(gatePassword);
         const persistenceMessage = await persistVault();
-        setMessage(`Access password created. ${persistenceMessage}`);
+        setMessage(`PIN created. ${persistenceMessage}`);
         setGateAction(null);
         setGatePassword("");
         setGateConfirmation("");
@@ -157,7 +157,7 @@ export default function VaultHome() {
       }
 
       if (action === "reset") {
-        await service.current.resetAccessPassword(resetMasterPassword, gatePassword);
+        await service.current.resetAccessPin(resetMasterPassword, gatePassword);
         const persistenceMessage = await persistVault();
         const resumeAction = resumeActionAfterReset.current;
         resumeActionAfterReset.current = null;
@@ -165,18 +165,18 @@ export default function VaultHome() {
           applyAuthorizedAction(resumeAction);
         }
         finishGate(true);
-        setMessage(`Access password reset. ${persistenceMessage}`);
+        setMessage(`PIN reset. ${persistenceMessage}`);
         return;
       }
 
-      if (!(await service.current.verifyAccessPassword(gatePassword))) {
-        setGateError("That access password is incorrect.");
+      if (!(await service.current.verifyAccessPin(gatePassword))) {
+        setGateError("That PIN is incorrect.");
         return;
       }
       applyAuthorizedAction(action);
       finishGate(true);
     } catch (error) {
-      setGateError(error instanceof Error ? error.message : "Could not verify the access password.");
+      setGateError(error instanceof Error ? error.message : "Could not verify the PIN.");
     } finally {
       setBusy(false);
     }
@@ -227,7 +227,9 @@ export default function VaultHome() {
         setMessage("Vault download started. Save it in Files or your chosen folder.");
       }
 
-      rememberVault(service.current.getVaultId(), handle?.name ?? "my-vault.vault");
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, handle?.name ?? "my-vault.vault");
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
 
       setPassword("");
       setSecrets([]);
@@ -256,7 +258,9 @@ export default function VaultHome() {
       const content = await readPhysicalVault(handle);
       await service.current.unlock(content, password, selectedRecentVaultId);
       fileHandle.current = handle;
-      rememberVault(service.current.getVaultId(), handle.name);
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, handle.name);
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
@@ -277,7 +281,9 @@ export default function VaultHome() {
       const content = await file.text();
       await service.current.unlock(content, password, expectedVaultId);
       fileHandle.current = null;
-      rememberVault(service.current.getVaultId(), file.name);
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, file.name);
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
@@ -322,9 +328,11 @@ export default function VaultHome() {
   }
 
   async function addSecret(secret: Secret): Promise<boolean> {
-    if (!service.current.hasAccessPassword) return false;
-    setPendingSecret(secret);
-    return requestGate("add");
+    if (!service.current.hasAccessPin) return false;
+    service.current.addSecret(secret);
+    setSecrets(service.current.getSecrets());
+    setMessage("Secret added. Save the vault to persist your changes.");
+    return true;
   }
 
   function deleteSecret(id: string) {
@@ -341,8 +349,8 @@ export default function VaultHome() {
     setGateConfirmation("");
     setResetMasterPassword("");
     setGateError("");
-    setPendingSecret(null);
     setPendingSecretId(null);
+    setSkipPinPrompts(false);
     service.current.lock();
     fileHandle.current = null;
     setSecrets([]);
@@ -360,10 +368,10 @@ export default function VaultHome() {
   );
 
   if (screen === "dashboard") {
-    const shownGateAction = gateAction ?? (service.current.hasAccessPassword ? null : "setup");
-    const gateTitle = shownGateAction === "setup" ? "Create an access password"
-      : shownGateAction === "reset" ? "Reset the access password"
-        : shownGateAction === "add" ? "Confirm adding this secret"
+    const activeVaultId = service.current.getVaultId();
+    const shownGateAction = gateAction ?? (service.current.hasAccessPin ? null : "setup");
+    const gateTitle = shownGateAction === "setup" ? "Create a PIN"
+      : shownGateAction === "reset" ? "Reset the PIN"
           : shownGateAction === "reveal" ? "Confirm revealing this secret"
             : shownGateAction === "delete" ? "Confirm deleting this secret"
               : shownGateAction === "copy" ? "Confirm copying this secret"
@@ -441,6 +449,25 @@ export default function VaultHome() {
               <button disabled={busy} onClick={() => downloadVaultFileFromCurrent()} className="button-secondary mt-2 w-full">
                 Export another copy
               </button>
+              <label className="mt-4 flex items-start gap-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={skipPinPrompts}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const skip = event.target.checked;
+                    setSkipPinPrompts(skip);
+                    persistSkipPinPrompts(activeVaultId, skip);
+                  }}
+                  className="mt-1"
+                />
+                <span>Don’t ask for the PIN before revealing, copying, or deleting secrets on this device.</span>
+              </label>
+              {skipPinPrompts && (
+                <p className="text-xs leading-5 text-amber-700">
+                  With this enabled, anyone using the unlocked vault can reveal, copy, or delete secrets without the PIN.
+                </p>
+              )}
             </div>
           </aside>
         </div>
@@ -452,18 +479,18 @@ export default function VaultHome() {
             <form
               role="dialog"
               aria-modal="true"
-              aria-labelledby="access-password-title"
+              aria-labelledby="pin-title"
               onSubmit={submitGate}
               className="card w-full max-w-md space-y-4 shadow-2xl"
             >
               <div>
-                <h2 id="access-password-title" className="text-lg font-semibold">{gateTitle}</h2>
+                <h2 id="pin-title" className="text-lg font-semibold">{gateTitle}</h2>
                 <p className="mt-1 text-sm text-slate-500">
                   {shownGateAction === "setup"
-                    ? "Create a separate password for adding, revealing, copying, and deleting secrets. It must differ from your master password. This is an action check, not a second encryption layer."
+                    ? "Create a separate PIN of at least 6 characters for revealing, copying, and deleting secrets. It must differ from your master password."
                     : shownGateAction === "reset"
-                      ? "Verify your master password and choose a new, different access password."
-                      : "Enter the separate access password you created for this vault."}
+                      ? "Verify your master password and choose a new PIN that differs from it."
+                      : "Enter the PIN you created for this vault."}
                 </p>
               </div>
 
@@ -484,11 +511,11 @@ export default function VaultHome() {
               )}
 
               <label className="field-label">
-                {shownGateAction === "setup" || shownGateAction === "reset" ? "New access password" : "Access password"}
+                {shownGateAction === "setup" || shownGateAction === "reset" ? "New PIN" : "PIN"}
                 <input
                   autoFocus={shownGateAction !== "reset"}
                   required
-                  minLength={shownGateAction === "setup" || shownGateAction === "reset" ? 12 : undefined}
+                  minLength={shownGateAction === "setup" || shownGateAction === "reset" ? 6 : undefined}
                   className="field"
                   type="password"
                   autoComplete={shownGateAction === "setup" || shownGateAction === "reset" ? "new-password" : "off"}
@@ -499,10 +526,10 @@ export default function VaultHome() {
 
               {(shownGateAction === "setup" || shownGateAction === "reset") && (
                 <label className="field-label">
-                  Confirm access password
+                  Confirm PIN
                   <input
                     required
-                    minLength={12}
+                    minLength={6}
                     className="field"
                     type="password"
                     autoComplete="new-password"
@@ -517,7 +544,7 @@ export default function VaultHome() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {shownGateAction !== "setup" && shownGateAction !== "reset" ? (
                   <button type="button" onClick={beginAccessPasswordReset} className="text-sm text-slate-500 hover:underline">
-                    Forgot access password?
+                    Forgot PIN? Reset with master password
                   </button>
                 ) : <span />}
                 <div className="ml-auto flex gap-2">
@@ -526,10 +553,10 @@ export default function VaultHome() {
                   )}
                   <button
                     type="submit"
-                    disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && gatePassword !== gateConfirmation)}
+                    disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && (gatePassword.length < 6 || gatePassword !== gateConfirmation))}
                     className="button-primary"
                   >
-                    {busy ? "Checking..." : shownGateAction === "setup" ? "Create access password" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
+                    {busy ? "Checking..." : shownGateAction === "setup" ? "Create PIN" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
                   </button>
                 </div>
               </div>

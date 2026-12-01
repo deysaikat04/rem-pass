@@ -83,7 +83,7 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promi
           <textarea className="field min-h-20" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional private details..." />
         </label>
       </div>
-      <button disabled={busy} className="button-primary" type="submit">{busy ? "Waiting for password..." : "Add to vault"}</button>
+      <button disabled={busy} className="button-primary" type="submit">{busy ? "Adding..." : "Add to vault"}</button>
     </form>
   );
 }
