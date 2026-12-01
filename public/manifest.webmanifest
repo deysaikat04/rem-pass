@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "Secret Vault",
+  "short_name": "Vault",
+  "description": "A local-first encrypted secret vault.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#171b2e"
+}
