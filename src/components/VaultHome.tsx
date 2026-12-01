@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
 import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
 import Toast from "./Toast";
@@ -26,7 +27,7 @@ import {
 } from "@/services/storage/recent-vaults";
 import { setSkipPinPrompts as persistSkipPinPrompts, shouldSkipPinPrompts } from "@/services/storage/pin-preferences";
 import { deletePersistentFileHandle, savePersistentFileHandle } from "@/services/storage/persistent-file-handles";
-import { createFreeVault, hasFreeVault, readFreeVault, saveFreeVault } from "@/services/storage/free-vault-storage";
+import { readFreeVaultId, writeFreeVaultId } from "@/services/storage/free-vault-preference";
 
 type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
 type PlanTier = "free" | "paid";
@@ -56,7 +57,7 @@ export default function VaultHome() {
 
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
   const [freeVaultExists, setFreeVaultExists] = useState(false);
-  const [freeStorageStatus, setFreeStorageStatus] = useState<"checking" | "ready" | "unavailable">("checking");
+  const [freeVaultId, setFreeVaultId] = useState<string | null>(null);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [editingSecret, setEditingSecret] = useState<Secret | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<Secret | null>(null);
@@ -92,16 +93,9 @@ export default function VaultHome() {
     const saved = readRecentVaults();
     setRecentVaults(saved.vaults);
     setSelectedRecentVaultId(saved.selectedVaultId);
-    let active = true;
-    void hasFreeVault().then((exists) => {
-      if (!active) return;
-      setFreeVaultExists(exists);
-      setFreeStorageStatus("ready");
-    }).catch(() => {
-      if (!active) return;
-      setFreeStorageStatus("unavailable");
-    });
-    return () => { active = false; };
+    const savedFreeVaultId = readFreeVaultId();
+    setFreeVaultId(savedFreeVaultId);
+    setFreeVaultExists(Boolean(savedFreeVaultId));
   }, []);
 
   useEffect(() => {
@@ -308,24 +302,26 @@ export default function VaultHome() {
 
     setBusy(true);
     try {
-      // Paid keeps the file picker in the user gesture; Free stores one encrypted vault in IndexedDB.
-      const handle = selectedTier === "paid" ? await createPhysicalVault() : null;
+      const handle = await createPhysicalVault();
       const content = await service.current.create(password);
 
       fileHandle.current = handle;
-      if (selectedTier === "free") {
-        await createFreeVault(content);
-        setFreeVaultExists(true);
-        showToast("Free vault created and saved encrypted on this device.", "success");
-      } else if (handle) {
+      if (handle) {
         await writePhysicalVault(handle, content);
-        showToast("Vault created and saved to your selected location.");
       } else {
         downloadVaultFile(content);
-        showToast("Vault download started. Save it in Files or your chosen folder.", "warning");
       }
 
       const vaultId = service.current.getVaultId();
+      if (selectedTier === "free") {
+        setFreeVaultId(vaultId);
+        setFreeVaultExists(true);
+        writeFreeVaultId(vaultId);
+        showToast(handle ? "Encrypted vault file created." : "Encrypted vault file downloaded. Save a backup in Files.", handle ? "success" : "warning");
+      } else {
+        showToast(handle ? "Vault created and saved to your selected location." : "Vault download started. Save it in Files or your chosen folder.", handle ? "success" : "warning");
+      }
+
       if (selectedTier === "paid") rememberVault(vaultId, handle?.name ?? "my-vault.vault");
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
       if (handle) await savePersistentFileHandle(vaultId, handle);
@@ -336,9 +332,6 @@ export default function VaultHome() {
     } catch (error) {
       service.current.lock();
       fileHandle.current = null;
-      if (selectedTier === "free") {
-        void hasFreeVault().then(setFreeVaultExists).catch(() => setFreeStorageStatus("unavailable"));
-      }
       showToast(error instanceof Error ? error.message : "Could not create vault.", "error");
     } finally {
       setBusy(false);
@@ -347,18 +340,57 @@ export default function VaultHome() {
 
   async function openVault() {
     if (selectedTier === "free") {
+      if (!window.showOpenFilePicker) {
+        expectedVaultIdForImport.current = freeVaultId;
+        recentFileInput.current?.click();
+        return;
+      }
       setBusy(true);
       try {
-        const content = await readFreeVault();
-        if (!content) throw new Error("No Free vault was found on this device. Create one first.");
-        await service.current.unlock(content, password);
-        fileHandle.current = null;
+        let handle = freeVaultId ? await openRememberedPhysicalVault(freeVaultId) : null;
+        let content: string | null = null;
+
+        if (handle) {
+          try {
+            content = await readPhysicalVault(handle);
+          } catch {
+            if (freeVaultId) await deletePersistentFileHandle(freeVaultId);
+            handle = null;
+          }
+        }
+
+        if (handle && content !== null) {
+          try {
+            await service.current.unlock(content, password, freeVaultId);
+          } catch (error) {
+            if (error instanceof Error && error.message === "That is not the selected recent vault file.") {
+              service.current.lock();
+              if (freeVaultId) await deletePersistentFileHandle(freeVaultId);
+              handle = null;
+            } else {
+              throw error;
+            }
+          }
+        }
+
+        if (!handle) {
+          handle = await openPhysicalVault();
+          if (!handle) return;
+          content = await readPhysicalVault(handle);
+          await service.current.unlock(content, password, freeVaultId);
+        }
+
+        fileHandle.current = handle;
         const vaultId = service.current.getVaultId();
+        setFreeVaultId(vaultId);
+        setFreeVaultExists(true);
+        writeFreeVaultId(vaultId);
+        await savePersistentFileHandle(vaultId, handle);
         setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
         setSecrets(service.current.getSecrets());
         setPassword("");
         setScreen("dashboard");
-        showToast("Free vault unlocked.");
+        showToast("Vault unlocked.");
       } catch (error) {
         service.current.lock();
         showToast(error instanceof Error ? error.message : "Could not unlock the Free vault.", "error");
@@ -432,20 +464,26 @@ export default function VaultHome() {
   }
 
   async function openImportedFile(file: File, expectedVaultId: string | null = null) {
-    if (selectedTier !== "paid") return;
+    if (selectedTier !== "paid" && selectedTier !== "free") return;
     setBusy(true);
     try {
       const content = await file.text();
       await service.current.unlock(content, password, expectedVaultId);
       fileHandle.current = null;
       const vaultId = service.current.getVaultId();
-      rememberVault(vaultId, file.name);
+      if (selectedTier === "free") {
+        setFreeVaultId(vaultId);
+        setFreeVaultExists(true);
+        writeFreeVaultId(vaultId);
+      } else {
+        rememberVault(vaultId, file.name);
+      }
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
-      await deletePersistentFileHandle(vaultId);
+      if (selectedTier === "paid") await deletePersistentFileHandle(vaultId);
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
-      showToast("Vault unlocked. Export a new encrypted file after making changes.", "warning");
+      showToast("Vault unlocked. Save changes to download an updated encrypted file.", "warning");
     } catch (error) {
       service.current.lock();
       showToast(error instanceof Error ? error.message : "Could not unlock vault.", "error");
@@ -456,12 +494,6 @@ export default function VaultHome() {
 
   async function persistVault(): Promise<string> {
     const content = await service.current.save();
-    if (selectedTier === "free") {
-      await saveFreeVault(content);
-      setHasUnsavedChanges(false);
-      return "Encrypted Free vault saved on this device.";
-    }
-
     const handle = fileHandle.current;
 
     if (handle) {
@@ -852,20 +884,18 @@ export default function VaultHome() {
             <article className="card flex flex-col gap-4">
               <div>
                 <h2 className="text-xl font-semibold">Free</h2>
-                <p className="mt-1 text-sm text-slate-500">One vault, stored encrypted in this browser.</p>
+                <p className="mt-1 text-sm text-slate-500">One encrypted vault file that you keep on your device.</p>
               </div>
               <ul className="space-y-2 text-sm text-slate-600">
-                <li className="flex items-center gap-2"><Icon name="check" />One vault on this device</li>
+                <li className="flex items-center gap-2"><Icon name="check" />One encrypted vault file</li>
                 <li className="flex items-center gap-2"><Icon name="check" />Unlock with your master password</li>
               </ul>
-              {freeVaultExists && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Your existing Free vault will be selected automatically. Clearing this browser’s site data will remove it.</p>}
-              {freeStorageStatus === "unavailable" && <p role="alert" className="text-sm text-rose-700">This browser cannot access local vault storage.</p>}
+              {freeVaultExists && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Select your existing encrypted vault file to continue. Secret contents are not stored by this app in browser databases.</p>}
               <button
                 type="button"
-                disabled={freeStorageStatus !== "ready"}
                 onClick={() => chooseTier("free")}
                 className="button-primary mt-auto w-full"
-              ><Icon name={freeVaultExists ? "key" : "plus"} />{freeStorageStatus === "checking" ? "Checking storage..." : freeVaultExists ? "Continue with Free" : "Start Free"}</button>
+              ><Icon name={freeVaultExists ? "key" : "plus"} />{freeVaultExists ? "Continue with Free" : "Start Free"}</button>
             </article>
 
             <article className="card flex flex-col gap-4">
@@ -874,19 +904,24 @@ export default function VaultHome() {
                 <p className="mt-1 text-sm text-slate-500">Use the existing file-based multi-vault experience.</p>
               </div>
               <ul className="space-y-2 text-sm text-slate-600">
+                <li className="flex items-center gap-2"><Icon name="check" />All from free tier</li>
+                <li className="flex items-center gap-2"><Icon name="check" />Multiple vaults</li>
                 <li className="flex items-center gap-2"><Icon name="check" />Create and switch between vaults</li>
-                <li className="flex items-center gap-2"><Icon name="check" />Import and export vault files</li>
+                {/* <li className="flex items-center gap-2"><Icon name="check" />Import and export vault files</li> */}
               </ul>
-              {!PAID_TIER_ENABLED && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Paid tier is disabled for this deployment.</p>}
+              {/* {!PAID_TIER_ENABLED && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Paid tier is coming soon.</p>} */}
               <button
                 type="button"
                 disabled={!PAID_TIER_ENABLED}
                 onClick={() => chooseTier("paid")}
                 className="button-secondary mt-auto w-full"
-              ><Icon name="vault" />{PAID_TIER_ENABLED ? "Continue with Paid" : "Paid unavailable"}</button>
+              ><Icon name="vault" />{PAID_TIER_ENABLED ? "Continue with Paid" : "Coming soon"}</button>
             </article>
           </div>
-          <p className="mt-6 text-center text-xs leading-5 text-slate-400">Free vault data stays in this browser and is not synced or recoverable from another device.</p>
+          <p className="mt-6 text-center text-xs leading-5 text-slate-400">Vault contents stay in your encrypted file. The app does not sync or recover it.</p>
+          <div className="mt-4 text-center">
+            <Link href="/about" className="text-sm font-medium text-slate-500 underline-offset-4 hover:underline">About Secret Vault</Link>
+          </div>
         </section>
         <Toast toast={toast} onDismiss={dismissToast} />
       </main>
@@ -909,7 +944,7 @@ export default function VaultHome() {
             <h2 className="text-lg font-semibold">{selectedTier === "free" ? (freeVaultExists ? "Unlock your Free vault" : "Create your Free vault") : "Open your vault"}</h2>
             <p className="mt-1 text-sm text-slate-500">
               {selectedTier === "free"
-                ? freeVaultExists ? "Enter your master password. This browser will select your vault automatically." : "Create one vault. It will be stored encrypted in this browser."
+                ? freeVaultExists ? "Enter your master password. The app will reopen your file when supported, or ask you to select it." : "Create one vault file. Keep it somewhere safe; you will need it to unlock your vault."
                 : "Create a new encrypted file or unlock an existing one."}
             </p>
           </div>
@@ -952,7 +987,7 @@ export default function VaultHome() {
 
           {selectedTier === "free" && freeVaultExists && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-              <Icon name="vault" className="mr-2 inline h-4 w-4" />Your single Free vault is selected automatically.
+              <Icon name="vault" className="mr-2 inline h-4 w-4" />Select the file for your single Free vault.
             </div>
           )}
 
@@ -962,6 +997,9 @@ export default function VaultHome() {
               className="field"
               type="password"
               autoComplete="current-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 12 characters"
@@ -995,9 +1033,9 @@ export default function VaultHome() {
             </>
           )}
 
-          {selectedTier === "paid" && (
+          {(selectedTier === "paid" || selectedTier === "free") && (
             <>
-              <div className="border-t border-slate-100 pt-4">
+              {selectedTier === "paid" && <div className="border-t border-slate-100 pt-4">
                 <label className="field-label">
                   <span className="inline-flex items-center gap-2"><Icon name="upload" />Or import a `.vault` file</span>
                   <input
@@ -1012,24 +1050,33 @@ export default function VaultHome() {
                     }}
                   />
                 </label>
-              </div>
-              <input
-                ref={recentFileInput}
-                type="file"
-                accept=".vault,.vault.json,.json,application/json"
-                className="hidden"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  const expectedVaultId = expectedVaultIdForImport.current;
-                  expectedVaultIdForImport.current = null;
-                  if (file) void openImportedFile(file, expectedVaultId);
-                  event.target.value = "";
+              </div>}
+              {selectedTier === "free" && <button
+                type="button"
+                disabled={busy || password.length < 12}
+                onClick={() => {
+                  expectedVaultIdForImport.current = freeVaultId;
+                  recentFileInput.current?.click();
                 }}
-              />
+                className="button-secondary w-full"
+              ><Icon name="upload" />Open an existing vault file</button>}
             </>
           )}
+          <input
+            ref={recentFileInput}
+            type="file"
+            accept=".vault,.vault.json,.json,application/json"
+            className="hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              const expectedVaultId = expectedVaultIdForImport.current;
+              expectedVaultIdForImport.current = null;
+              if (file) void openImportedFile(file, expectedVaultId);
+              event.target.value = "";
+            }}
+          />
         </div>
 
         <div className="mt-4 flex items-center justify-between gap-2">
@@ -1038,10 +1085,13 @@ export default function VaultHome() {
           </button>
           <p className="text-right text-xs leading-5 text-slate-400">
             {selectedTier === "free"
-              ? "No sync or recovery. Clearing browser data deletes this vault."
+              ? "Keep your encrypted vault file safe. There is no sync or recovery."
               : "Keep a secure backup of your vault file. Lost files or passwords cannot be recovered."}
           </p>
         </div>
+        <p className="mt-5 text-center">
+          <Link href="/about" className="text-sm font-medium text-slate-500 underline-offset-4 hover:underline">About Secret Vault</Link>
+        </p>
       </section>
       <Toast toast={toast} onDismiss={dismissToast} />
     </main>

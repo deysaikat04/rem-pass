@@ -207,23 +207,34 @@ export class VaultService {
     const rawKek = await deriveKek(password, salt);
     const kek = await importAesKey(rawKek);
 
-    const rawDek = await decryptBytes(
-      vault.keyEnvelope.ciphertext,
-      vault.keyEnvelope.iv,
-      kek,
-      aad(vault.vaultId, "key-envelope")
-    );
+    let rawDek: Uint8Array;
+    try {
+      rawDek = await decryptBytes(
+        vault.keyEnvelope.ciphertext,
+        vault.keyEnvelope.iv,
+        kek,
+        aad(vault.vaultId, "key-envelope")
+      );
+    } catch {
+      rawKek.fill(0);
+      throw new Error("Could not unlock the vault. Check the master password; if it is correct, the saved vault data may be damaged.");
+    }
 
     if (rawDek.length !== 32) throw new Error("Invalid vault encryption key.");
 
     const dek = await importAesKey(rawDek);
     rawDek.fill(0);
-    const rawPayload = await decryptBytes(
-      vault.payload.ciphertext,
-      vault.payload.iv,
-      dek,
-      aad(vault.vaultId, "payload")
-    );
+    let rawPayload: Uint8Array;
+    try {
+      rawPayload = await decryptBytes(
+        vault.payload.ciphertext,
+        vault.payload.iv,
+        dek,
+        aad(vault.vaultId, "payload")
+      );
+    } catch {
+      throw new Error("The vault key is valid, but the saved vault contents could not be decrypted. The vault data may be damaged.");
+    }
 
     let payload: unknown;
     try {
