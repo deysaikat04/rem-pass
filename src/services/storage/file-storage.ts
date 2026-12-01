@@ -7,7 +7,7 @@ const VAULT_TYPES = [
   {
     description: "Encrypted Secret Vault",
     accept: {
-      "application/json": [".vault"]
+      "application/json": [".vault", ".vault.json", ".json"]
     }
   }
 ];
@@ -100,7 +100,9 @@ export function downloadVaultFile(content: string): void {
   const anchor = document.createElement("a");
 
   anchor.href = url;
-  anchor.download = "my-vault.vault";
+  // Safari on iOS appends the JSON extension to application/json downloads.
+  // Use the combined extension explicitly so the saved name stays predictable.
+  anchor.download = "my-vault.vault.json";
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
