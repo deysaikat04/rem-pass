@@ -1,6 +1,6 @@
 # Secret Vault — Next.js MVP
 
-A local-first, browser-based encrypted vault. The app encrypts the vault contents in the browser and saves an encrypted `.vault` file chosen by the user.
+A local-first, browser-based encrypted vault. The app encrypts vault contents in the browser; Free stores one encrypted vault in this browser, while Paid uses user-selected encrypted vault files.
 
 ## Requirements
 
@@ -22,24 +22,27 @@ Open http://localhost:3000.
 
 - **Desktop browsers with File System Access API:** Create/open a `.vault` file and write updates back to the selected file, subject to browser permission.
 - **iPhone/iPad Safari and browsers without that API:** Import the `.vault` or `.vault.json` file using the file picker and export a newly encrypted `.vault.json` download after changes. Use the iOS share sheet's **Save to Files** action to save it.
-- No application backend or cloud sync is used. LocalStorage keeps up to 10 recent vault filenames, public vault IDs, and PIN-prompt preferences; it never stores file handles, passwords, or vault contents.
-- Persistent file-handle storage is optional and disabled by default. Set `NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES=true` in `.env.local` and restart the dev server/rebuild to store previously selected file handles in IndexedDB. IndexedDB stores handles only, never vault contents or passwords. The browser may still ask you to grant access again.
+- No application backend or cloud sync is used. LocalStorage keeps up to 10 recent Paid vault filenames, public vault IDs, PIN-prompt preferences, and the theme choice; it never stores passwords or vault contents.
+- **Free tier:** One encrypted vault is stored in this browser's IndexedDB and selected automatically at unlock. Creating/importing/switching vault files is unavailable in Free. Clearing browser site data or changing browser/device removes access; there is no server-side recovery.
+- **Paid tier:** Keeps the existing file-based workflow, including multiple recent vaults, import, and export. Enable its option at build time with `NEXT_PUBLIC_ENABLE_PAID_TIER=true`; it is disabled by default. This environment flag enables the Paid UI globally and is not payment or per-user entitlement enforcement.
+- Tier routes are `/free` and `/paid`; `/` is the plan landing page. Direct access to `/paid` redirects to `/` when the Paid flag is disabled.
+- The Free tier stores only the already encrypted vault JSON in IndexedDB. It does not store the master password, PIN, or plaintext secrets. The separate optional file-handle feature remains disabled by default; enable it with `NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES=true` to remember selected file handles in IndexedDB.
 - Secret fields, including titles and categories, are encrypted inside the vault payload.
 - The first time you enter a vault, the app asks you to create a separate PIN of at least 6 characters. It must differ from the master password and is stored as a salted Argon2id verifier inside the encrypted payload.
 - Adding a secret does not ask for the PIN. Revealing, copying, and deleting secrets ask for it by default. The dashboard checkbox can remember a per-vault preference to skip those prompts on this device; only the preference is stored in LocalStorage, never the PIN.
 - This PIN is an in-app action gate, not another encryption layer. The master password remains the cryptographic protection for the vault file; a person who can use developer tools in an unlocked session may bypass the UI gate.
-- Creating or resetting the PIN immediately saves to the selected file, or downloads an updated encrypted file when direct file writing is unavailable. Replace the previous file with that export.
+- Creating or resetting the PIN immediately saves to the selected tier's storage. Paid file workflows write to the selected file or download an updated encrypted file when direct file writing is unavailable.
 
 ## Important iOS workflow
 
-1. Create the vault. Safari downloads `my-vault.vault.json`.
+1. In the Paid tier, create the vault. Safari downloads `my-vault.vault.json`.
 2. Use Share → Save to Files.
 3. To open it later, select the file through the app's file input.
 4. After editing, choose **Save** and save/replace the `.vault.json` file in Files.
 
-Safari does not offer the same persistent direct overwrite API as desktop Chromium browsers. The app therefore uses import/export on iOS.
+Safari does not offer the same persistent direct overwrite API as desktop Chromium browsers. The Paid tier therefore uses import/export on iOS. The Free tier stores one encrypted vault in the browser's IndexedDB instead.
 
-Recent vaults remember the filename and public vault ID. With persistent handles disabled, the browser requires you to select the matching file again each time. With the flag enabled, the app can reopen a saved handle when the browser grants permission; otherwise it falls back to the picker. The most recent entry is selected by default. Choose **Forget** to remove an entry and its saved handle.
+Paid recent vaults remember the filename and public vault ID. With persistent handles disabled, the browser requires you to select the matching file again each time. With the flag enabled, the app can reopen a saved handle when the browser grants permission; otherwise it falls back to the picker. The most recent entry is selected by default. Choose **Forget** to remove an entry and its saved handle.
 
 ## PWA and offline behavior
 

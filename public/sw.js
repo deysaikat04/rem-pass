@@ -1,9 +1,12 @@
-const CACHE_VERSION = "secret-vault-v1";
+const CACHE_VERSION = "secret-vault-v2";
 const APP_CACHE = `${CACHE_VERSION}-app`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const OFFLINE_URL = "/offline.html";
+const APP_ROUTES = ["/", "/free", "/paid"];
 const SHELL_URLS = [
   "/",
+  "/free",
+  "/paid",
   OFFLINE_URL,
   "/manifest.webmanifest"
 ];
@@ -14,14 +17,15 @@ self.addEventListener("install", (event) => {
       const cache = await caches.open(APP_CACHE);
       await cache.addAll([OFFLINE_URL, "/manifest.webmanifest"]);
 
-      const response = await fetch("/");
-      if (!response.ok) throw new Error("Could not cache the app shell.");
-      await cache.put("/", response.clone());
+      const documents = await Promise.all(APP_ROUTES.map(async (route) => {
+        const response = await fetch(route);
+        if (!response.ok) throw new Error(`Could not cache the app shell route: ${route}`);
+        await cache.put(route, response.clone());
+        return response.text();
+      }));
 
-      // The document is static app UI. Precache its same-origin Next bundles so
-      // the client can boot offline after this first successful online visit.
-      const html = await response.text();
-      const assetUrls = [...html.matchAll(/(?:src|href)=["']([^"']*\/_next\/static\/[^"']+)["']/g)]
+      // Cache same-origin Next bundles referenced by every tier route.
+      const assetUrls = [...documents.join("\n").matchAll(/(?:src|href)=["']([^"']*\/_next\/static\/[^"']+)["']/g)]
         .map((match) => new URL(match[1], self.location.origin))
         .filter((url) => url.origin === self.location.origin && url.pathname.startsWith("/_next/static/"));
 
@@ -57,7 +61,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
   if (request.mode === "navigate") {
-    if (url.pathname !== "/") return;
+    if (!APP_ROUTES.includes(url.pathname)) return;
 
     event.respondWith(
       (async () => {
@@ -66,14 +70,14 @@ self.addEventListener("fetch", (event) => {
           if (response.ok && response.type === "basic") {
             try {
               const cache = await caches.open(APP_CACHE);
-              await cache.put("/", response.clone());
+              await cache.put(url.pathname, response.clone());
             } catch {
               // Keep the network response usable if storage is unavailable.
             }
           }
           return response;
         } catch {
-          return (await caches.match("/")) || (await caches.match(OFFLINE_URL));
+          return (await caches.match(url.pathname)) || (await caches.match("/")) || (await caches.match(OFFLINE_URL));
         }
       })()
     );

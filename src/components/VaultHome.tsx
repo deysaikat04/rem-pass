@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
 import Toast from "./Toast";
@@ -25,8 +26,12 @@ import {
 } from "@/services/storage/recent-vaults";
 import { setSkipPinPrompts as persistSkipPinPrompts, shouldSkipPinPrompts } from "@/services/storage/pin-preferences";
 import { deletePersistentFileHandle, savePersistentFileHandle } from "@/services/storage/persistent-file-handles";
+import { createFreeVault, hasFreeVault, readFreeVault, saveFreeVault } from "@/services/storage/free-vault-storage";
 
 type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
+type PlanTier = "free" | "paid";
+
+const PAID_TIER_ENABLED = process.env.NEXT_PUBLIC_ENABLE_PAID_TIER === "true";
 
 const categoryFilterLabels: Record<SecretCategory, string> = {
   Password: "Passwords",
@@ -38,12 +43,20 @@ const categoryFilterLabels: Record<SecretCategory, string> = {
 };
 
 export default function VaultHome() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const previousPathname = useRef(pathname);
+  const selectedTier: PlanTier | null = pathname === "/free"
+    ? "free"
+    : pathname === "/paid" && PAID_TIER_ENABLED ? "paid" : null;
   const service = useRef(new VaultService());
   const fileHandle = useRef<VaultFileHandle | null>(null);
   const recentFileInput = useRef<HTMLInputElement>(null);
   const expectedVaultIdForImport = useRef<string | null>(null);
 
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
+  const [freeVaultExists, setFreeVaultExists] = useState(false);
+  const [freeStorageStatus, setFreeStorageStatus] = useState<"checking" | "ready" | "unavailable">("checking");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [editingSecret, setEditingSecret] = useState<Secret | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<Secret | null>(null);
@@ -79,7 +92,54 @@ export default function VaultHome() {
     const saved = readRecentVaults();
     setRecentVaults(saved.vaults);
     setSelectedRecentVaultId(saved.selectedVaultId);
+    let active = true;
+    void hasFreeVault().then((exists) => {
+      if (!active) return;
+      setFreeVaultExists(exists);
+      setFreeStorageStatus("ready");
+    }).catch(() => {
+      if (!active) return;
+      setFreeStorageStatus("unavailable");
+    });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (pathname === "/paid" && !PAID_TIER_ENABLED) router.replace("/");
+  }, [pathname, router]);
+
+  useEffect(() => {
+    if (previousPathname.current !== pathname && screen === "dashboard") {
+      gateResolver.current?.(false);
+      gateResolver.current = null;
+      setGateAction(null);
+      setGatePassword("");
+      setGateConfirmation("");
+      setResetMasterPassword("");
+      setGateError("");
+      setPendingSecretId(null);
+      setSkipPinPrompts(false);
+      service.current.lock();
+      fileHandle.current = null;
+      setSecrets([]);
+      setPassword("");
+      setSearch("");
+      setShowValues({});
+      setHasUnsavedChanges(false);
+      setIsAddDialogOpen(false);
+      setEditingSecret(null);
+      setDeleteCandidate(null);
+      setScreen("home");
+    }
+    previousPathname.current = pathname;
+  }, [pathname, screen]);
+
+  function chooseTier(tier: PlanTier) {
+    if (tier === "paid" && !PAID_TIER_ENABLED) return;
+    setPassword("");
+    setScreen("home");
+    router.push(tier === "free" ? "/free" : "/paid");
+  }
 
   function rememberVault(vaultId: string, name: string) {
     const nextVault: RecentVault = { vaultId, name: name.slice(0, 255) || "my-vault.vault" };
@@ -236,19 +296,28 @@ export default function VaultHome() {
   }
 
   async function createVault() {
+    if (!selectedTier) return;
     if (password.length < 12) {
       showToast("Use a master password with at least 12 characters.", "warning");
+      return;
+    }
+    if (selectedTier === "free" && freeVaultExists) {
+      showToast("Your Free vault already exists. Unlock it instead.", "warning");
       return;
     }
 
     setBusy(true);
     try {
-      // Open the picker during the user gesture, before asynchronous KDF work.
-      const handle = await createPhysicalVault();
+      // Paid keeps the file picker in the user gesture; Free stores one encrypted vault in IndexedDB.
+      const handle = selectedTier === "paid" ? await createPhysicalVault() : null;
       const content = await service.current.create(password);
 
       fileHandle.current = handle;
-      if (handle) {
+      if (selectedTier === "free") {
+        await createFreeVault(content);
+        setFreeVaultExists(true);
+        showToast("Free vault created and saved encrypted on this device.", "success");
+      } else if (handle) {
         await writePhysicalVault(handle, content);
         showToast("Vault created and saved to your selected location.");
       } else {
@@ -257,7 +326,7 @@ export default function VaultHome() {
       }
 
       const vaultId = service.current.getVaultId();
-      rememberVault(vaultId, handle?.name ?? "my-vault.vault");
+      if (selectedTier === "paid") rememberVault(vaultId, handle?.name ?? "my-vault.vault");
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
       if (handle) await savePersistentFileHandle(vaultId, handle);
 
@@ -266,6 +335,10 @@ export default function VaultHome() {
       setScreen("dashboard");
     } catch (error) {
       service.current.lock();
+      fileHandle.current = null;
+      if (selectedTier === "free") {
+        void hasFreeVault().then(setFreeVaultExists).catch(() => setFreeStorageStatus("unavailable"));
+      }
       showToast(error instanceof Error ? error.message : "Could not create vault.", "error");
     } finally {
       setBusy(false);
@@ -273,6 +346,29 @@ export default function VaultHome() {
   }
 
   async function openVault() {
+    if (selectedTier === "free") {
+      setBusy(true);
+      try {
+        const content = await readFreeVault();
+        if (!content) throw new Error("No Free vault was found on this device. Create one first.");
+        await service.current.unlock(content, password);
+        fileHandle.current = null;
+        const vaultId = service.current.getVaultId();
+        setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+        setSecrets(service.current.getSecrets());
+        setPassword("");
+        setScreen("dashboard");
+        showToast("Free vault unlocked.");
+      } catch (error) {
+        service.current.lock();
+        showToast(error instanceof Error ? error.message : "Could not unlock the Free vault.", "error");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (selectedTier !== "paid") return;
     if (!window.showOpenFilePicker) {
       expectedVaultIdForImport.current = selectedRecentVaultId;
       recentFileInput.current?.click();
@@ -336,6 +432,7 @@ export default function VaultHome() {
   }
 
   async function openImportedFile(file: File, expectedVaultId: string | null = null) {
+    if (selectedTier !== "paid") return;
     setBusy(true);
     try {
       const content = await file.text();
@@ -359,6 +456,12 @@ export default function VaultHome() {
 
   async function persistVault(): Promise<string> {
     const content = await service.current.save();
+    if (selectedTier === "free") {
+      await saveFreeVault(content);
+      setHasUnsavedChanges(false);
+      return "Encrypted Free vault saved on this device.";
+    }
+
     const handle = fileHandle.current;
 
     if (handle) {
@@ -436,6 +539,7 @@ export default function VaultHome() {
     setCategoryFilter("All");
     setShowValues({});
     setScreen("home");
+    router.replace("/");
     setIsAddDialogOpen(false);
     setEditingSecret(null);
     setDeleteCandidate(null);
@@ -453,7 +557,7 @@ export default function VaultHome() {
     (!showCategoryFilters || activeCategoryFilter === "All" || secret.category === activeCategoryFilter)
   );
 
-  if (screen === "dashboard") {
+  if (screen === "dashboard" && selectedTier) {
     const activeVaultId = service.current.getVaultId();
     const shownGateAction = gateAction ?? (service.current.hasAccessPin ? null : "setup");
     const gateTitle = shownGateAction === "setup" ? "Create a PIN"
@@ -732,6 +836,63 @@ export default function VaultHome() {
     );
   }
 
+  if (!selectedTier) {
+    return (
+      <main className="safe-area-top relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+        <div className="safe-area-fixed-top fixed right-4 top-4 z-10"><ThemeToggle /></div>
+        <section className="w-full max-w-3xl">
+          <div className="mb-8 text-center">
+            <div className="brand-mark mx-auto">S</div>
+            <p className="mt-4 text-xs font-semibold tracking-[.22em] text-slate-500">PRIVATE BY DESIGN</p>
+            <h1 className="mt-3 text-4xl font-bold tracking-tight">Secret Vault</h1>
+            <p className="mt-3 text-slate-500">Choose the vault experience that fits you.</p>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <article className="card flex flex-col gap-4">
+              <div>
+                <h2 className="text-xl font-semibold">Free</h2>
+                <p className="mt-1 text-sm text-slate-500">One vault, stored encrypted in this browser.</p>
+              </div>
+              <ul className="space-y-2 text-sm text-slate-600">
+                <li className="flex items-center gap-2"><Icon name="check" />One vault on this device</li>
+                <li className="flex items-center gap-2"><Icon name="check" />Unlock with your master password</li>
+              </ul>
+              {freeVaultExists && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Your existing Free vault will be selected automatically. Clearing this browser’s site data will remove it.</p>}
+              {freeStorageStatus === "unavailable" && <p role="alert" className="text-sm text-rose-700">This browser cannot access local vault storage.</p>}
+              <button
+                type="button"
+                disabled={freeStorageStatus !== "ready"}
+                onClick={() => chooseTier("free")}
+                className="button-primary mt-auto w-full"
+              ><Icon name={freeVaultExists ? "key" : "plus"} />{freeStorageStatus === "checking" ? "Checking storage..." : freeVaultExists ? "Continue with Free" : "Start Free"}</button>
+            </article>
+
+            <article className="card flex flex-col gap-4">
+              <div>
+                <h2 className="text-xl font-semibold">Paid</h2>
+                <p className="mt-1 text-sm text-slate-500">Use the existing file-based multi-vault experience.</p>
+              </div>
+              <ul className="space-y-2 text-sm text-slate-600">
+                <li className="flex items-center gap-2"><Icon name="check" />Create and switch between vaults</li>
+                <li className="flex items-center gap-2"><Icon name="check" />Import and export vault files</li>
+              </ul>
+              {!PAID_TIER_ENABLED && <p className="rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Paid tier is disabled for this deployment.</p>}
+              <button
+                type="button"
+                disabled={!PAID_TIER_ENABLED}
+                onClick={() => chooseTier("paid")}
+                className="button-secondary mt-auto w-full"
+              ><Icon name="vault" />{PAID_TIER_ENABLED ? "Continue with Paid" : "Paid unavailable"}</button>
+            </article>
+          </div>
+          <p className="mt-6 text-center text-xs leading-5 text-slate-400">Free vault data stays in this browser and is not synced or recoverable from another device.</p>
+        </section>
+        <Toast toast={toast} onDismiss={dismissToast} />
+      </main>
+    );
+  }
+
   return (
     <main className="safe-area-top relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
       <div className="safe-area-fixed-top fixed right-4 top-4 z-10"><ThemeToggle /></div>
@@ -745,11 +906,15 @@ export default function VaultHome() {
 
         <div className="card space-y-5">
           <div>
-            <h2 className="text-lg font-semibold">Open your vault</h2>
-            <p className="mt-1 text-sm text-slate-500">Create a new encrypted file or unlock an existing one.</p>
+            <h2 className="text-lg font-semibold">{selectedTier === "free" ? (freeVaultExists ? "Unlock your Free vault" : "Create your Free vault") : "Open your vault"}</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              {selectedTier === "free"
+                ? freeVaultExists ? "Enter your master password. This browser will select your vault automatically." : "Create one vault. It will be stored encrypted in this browser."
+                : "Create a new encrypted file or unlock an existing one."}
+            </p>
           </div>
 
-          {recentVaults.length > 0 && (
+          {selectedTier === "paid" && recentVaults.length > 0 && (
             <div className="space-y-2">
               <p className="field-label">Recent vaults</p>
               <ul className="space-y-2">
@@ -785,6 +950,12 @@ export default function VaultHome() {
             </div>
           )}
 
+          {selectedTier === "free" && freeVaultExists && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
+              <Icon name="vault" className="mr-2 inline h-4 w-4" />Your single Free vault is selected automatically.
+            </div>
+          )}
+
           <label className="field-label">
             Master password
             <input
@@ -794,53 +965,83 @@ export default function VaultHome() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 12 characters"
-              onKeyDown={(e) => { if (e.key === "Enter") void openVault(); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  if (selectedTier === "free" && !freeVaultExists) void createVault();
+                  else void openVault();
+                }
+              }}
             />
           </label>
 
-          <button disabled={busy || password.length < 12} onClick={createVault} className="button-primary w-full">
-            <Icon name="plus" />{busy ? "Please wait..." : "Create new vault"}
-          </button>
-          <button disabled={busy || password.length < 12} onClick={openVault} className="button-secondary w-full">
-            <Icon name={selectedRecentVaultId ? "key" : "folderOpen"} />{selectedRecentVaultId ? "Unlock selected vault" : "Choose an existing vault"}
-          </button>
+          {selectedTier === "free" ? (
+            freeVaultExists ? (
+              <button disabled={busy || password.length < 12} onClick={openVault} className="button-primary w-full">
+                <Icon name="key" />{busy ? "Unlocking..." : "Unlock vault"}
+              </button>
+            ) : (
+              <button disabled={busy || password.length < 12} onClick={createVault} className="button-primary w-full">
+                <Icon name="plus" />{busy ? "Creating..." : "Create new vault"}
+              </button>
+            )
+          ) : (
+            <>
+              <button disabled={busy || password.length < 12} onClick={createVault} className="button-primary w-full">
+                <Icon name="plus" />{busy ? "Please wait..." : "Create new vault"}
+              </button>
+              <button disabled={busy || password.length < 12} onClick={openVault} className="button-secondary w-full">
+                <Icon name={selectedRecentVaultId ? "key" : "folderOpen"} />{selectedRecentVaultId ? "Unlock selected vault" : "Choose an existing vault"}
+              </button>
+            </>
+          )}
 
-          <div className="border-t border-slate-100 pt-4">
-            <label className="field-label">
-              <span className="inline-flex items-center gap-2"><Icon name="upload" />Or import a `.vault` file</span>
+          {selectedTier === "paid" && (
+            <>
+              <div className="border-t border-slate-100 pt-4">
+                <label className="field-label">
+                  <span className="inline-flex items-center gap-2"><Icon name="upload" />Or import a `.vault` file</span>
+                  <input
+                    type="file"
+                    accept=".vault,.vault.json,.json,application/json"
+                    disabled={busy || password.length < 12}
+                    className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:font-medium"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void openImportedFile(file);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
               <input
+                ref={recentFileInput}
                 type="file"
                 accept=".vault,.vault.json,.json,application/json"
-                disabled={busy || password.length < 12}
-                className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:font-medium"
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
-                  if (file) void openImportedFile(file);
+                  const expectedVaultId = expectedVaultIdForImport.current;
+                  expectedVaultIdForImport.current = null;
+                  if (file) void openImportedFile(file, expectedVaultId);
                   event.target.value = "";
                 }}
               />
-            </label>
-          </div>
-          <input
-            ref={recentFileInput}
-            type="file"
-            accept=".vault,.vault.json,.json,application/json"
-            className="hidden"
-            tabIndex={-1}
-            aria-hidden="true"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              const expectedVaultId = expectedVaultIdForImport.current;
-              expectedVaultIdForImport.current = null;
-              if (file) void openImportedFile(file, expectedVaultId);
-              event.target.value = "";
-            }}
-          />
+            </>
+          )}
         </div>
 
-        <p className="mt-6 text-center text-xs leading-5 text-slate-400">
-          This MVP stores no secrets on a server. Keep a secure backup of your vault file. If you lose the file or master password, your secrets cannot be recovered.
-        </p>
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <button type="button" onClick={() => { setScreen("home"); router.push("/"); }} className="button-small">
+            <Icon name="folderOpen" />Change plan
+          </button>
+          <p className="text-right text-xs leading-5 text-slate-400">
+            {selectedTier === "free"
+              ? "No sync or recovery. Clearing browser data deletes this vault."
+              : "Keep a secure backup of your vault file. Lost files or passwords cannot be recovered."}
+          </p>
+        </div>
       </section>
       <Toast toast={toast} onDismiss={dismissToast} />
     </main>
