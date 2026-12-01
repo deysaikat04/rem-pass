@@ -88,7 +88,7 @@ export default function SecretForm({
         </label>
         <label className="field-label">
           Secret value *
-          <input className="field" required type="password" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder="Password, API key, token..." />
+          <input className="field" required type="text" value={secretValue} onChange={(e) => setSecretValue(e.target.value)} placeholder="Password, API key, token..." autoComplete="off" />
         </label>
         <label className="field-label sm:col-span-2">
           Website / URL

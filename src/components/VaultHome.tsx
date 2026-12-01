@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
+import Toast from "./Toast";
+import type { ToastMessage, ToastTone } from "./Toast";
 import { VaultService } from "@/services/vault/vault-service";
 import {
   createPhysicalVault,
@@ -37,7 +39,7 @@ export default function VaultHome() {
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [showValues, setShowValues] = useState<Record<string, boolean>>({});
   const [recentVaults, setRecentVaults] = useState<RecentVault[]>([]);
   const [selectedRecentVaultId, setSelectedRecentVaultId] = useState<string | null>(null);
@@ -50,6 +52,14 @@ export default function VaultHome() {
   const [skipPinPrompts, setSkipPinPrompts] = useState(false);
   const gateResolver = useRef<((authorized: boolean) => void) | null>(null);
   const resumeActionAfterReset = useRef<GateAction | null>(null);
+
+  function showToast(text: string, tone: ToastTone = "success") {
+    setToast({ id: Date.now(), text, tone });
+  }
+
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => current?.id === id ? null : current);
+  }, []);
 
   useEffect(() => {
     const saved = readRecentVaults();
@@ -120,13 +130,13 @@ export default function VaultHome() {
         delete next[secretId];
         return next;
       });
-      setMessage("Secret deleted. Save the vault to persist the change.");
+      showToast("Secret deleted. Save the vault to persist the change.");
     } else if (action === "copy" && secretId) {
       const secret = service.current.getSecrets().find((item) => item.id === secretId);
       if (secret?.password) {
         void navigator.clipboard.writeText(secret.password)
-          .then(() => setMessage("Secret copied. Remember to clear your clipboard."))
-          .catch(() => setMessage("Clipboard access is unavailable in this browser."));
+          .then(() => showToast("Secret copied. Remember to clear your clipboard."))
+          .catch(() => showToast("Clipboard access is unavailable in this browser.", "error"));
       }
     }
   }
@@ -154,7 +164,7 @@ export default function VaultHome() {
         setGateAction("setup");
         await service.current.setAccessPin(gatePassword);
         const persistenceMessage = await persistVault();
-        setMessage(`PIN created. ${persistenceMessage}`);
+        showToast(`PIN created. ${persistenceMessage}`, persistenceMessage.includes("instead") || persistenceMessage.includes("export") ? "warning" : "success");
         setGateAction(null);
         setGatePassword("");
         setGateConfirmation("");
@@ -170,7 +180,7 @@ export default function VaultHome() {
           applyAuthorizedAction(resumeAction);
         }
         finishGate(true);
-        setMessage(`PIN reset. ${persistenceMessage}`);
+        showToast(`PIN reset. ${persistenceMessage}`, persistenceMessage.includes("instead") || persistenceMessage.includes("export") ? "warning" : "success");
         return;
       }
 
@@ -212,12 +222,11 @@ export default function VaultHome() {
 
   async function createVault() {
     if (password.length < 12) {
-      setMessage("Use a master password with at least 12 characters.");
+      showToast("Use a master password with at least 12 characters.", "warning");
       return;
     }
 
     setBusy(true);
-    setMessage("");
     try {
       // Open the picker during the user gesture, before asynchronous KDF work.
       const handle = await createPhysicalVault();
@@ -226,10 +235,10 @@ export default function VaultHome() {
       fileHandle.current = handle;
       if (handle) {
         await writePhysicalVault(handle, content);
-        setMessage("Vault created and saved to your selected location.");
+        showToast("Vault created and saved to your selected location.");
       } else {
         downloadVaultFile(content);
-        setMessage("Vault download started. Save it in Files or your chosen folder.");
+        showToast("Vault download started. Save it in Files or your chosen folder.", "warning");
       }
 
       const vaultId = service.current.getVaultId();
@@ -242,14 +251,13 @@ export default function VaultHome() {
       setScreen("dashboard");
     } catch (error) {
       service.current.lock();
-      setMessage(error instanceof Error ? error.message : "Could not create vault.");
+      showToast(error instanceof Error ? error.message : "Could not create vault.", "error");
     } finally {
       setBusy(false);
     }
   }
 
   async function openVault() {
-    setMessage("");
     if (!window.showOpenFilePicker) {
       expectedVaultIdForImport.current = selectedRecentVaultId;
       recentFileInput.current?.click();
@@ -302,11 +310,11 @@ export default function VaultHome() {
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
-      setMessage("Vault unlocked.");
+      showToast("Vault unlocked.");
     } catch (error) {
       service.current.lock();
       fileHandle.current = null;
-      setMessage(error instanceof Error ? error.message : "Could not open vault.");
+      showToast(error instanceof Error ? error.message : "Could not open vault.", "error");
     } finally {
       setBusy(false);
     }
@@ -314,7 +322,6 @@ export default function VaultHome() {
 
   async function openImportedFile(file: File, expectedVaultId: string | null = null) {
     setBusy(true);
-    setMessage("");
     try {
       const content = await file.text();
       await service.current.unlock(content, password, expectedVaultId);
@@ -326,10 +333,10 @@ export default function VaultHome() {
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
-      setMessage("Vault unlocked. Export a new encrypted file after making changes.");
+      showToast("Vault unlocked. Export a new encrypted file after making changes.", "warning");
     } catch (error) {
       service.current.lock();
-      setMessage(error instanceof Error ? error.message : "Could not unlock vault.");
+      showToast(error instanceof Error ? error.message : "Could not unlock vault.", "error");
     } finally {
       setBusy(false);
     }
@@ -356,12 +363,12 @@ export default function VaultHome() {
   async function saveVault() {
     if (busy) return false;
     setBusy(true);
-    setMessage("");
     try {
-      setMessage(await persistVault());
+      const result = await persistVault();
+      showToast(result, result.includes("instead") || result.includes("export") ? "warning" : "success");
       return true;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.");
+      showToast(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.", "error");
       return false;
     } finally {
       setBusy(false);
@@ -372,7 +379,7 @@ export default function VaultHome() {
     if (!service.current.hasAccessPin) return false;
     service.current.addSecret(secret);
     setSecrets(service.current.getSecrets());
-    setMessage("Secret added. Save the vault to persist your changes.");
+    showToast("New secret added. Save the vault to persist your changes.", "success");
     return true;
   }
 
@@ -401,7 +408,7 @@ export default function VaultHome() {
     setScreen("home");
     setIsAddDialogOpen(false);
     setIsSaveDialogOpen(false);
-    setMessage("Vault locked.");
+    showToast("Vault locked.");
   }
 
   const filtered = secrets.filter((secret) =>
@@ -433,7 +440,6 @@ export default function VaultHome() {
           </div>
           <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row">
             <button disabled={busy} onClick={() => {
-              setMessage("");
               setIsSaveDialogOpen(true);
             }} className="button-primary w-full sm:w-auto">Save changes</button>
             <button disabled={busy} onClick={lockVault} className="button-secondary w-full sm:w-auto">Lock vault <span aria-hidden>↗</span></button>
@@ -487,18 +493,20 @@ export default function VaultHome() {
                     <button onClick={() => deleteSecret(secret.id)} className="min-h-10 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50">Delete</button>
                   </div>
                   {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
-                  <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
-                    <code className="min-w-0 truncate rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                  <div className="mt-2 min-w-0">
+                    <code className="block w-full break-all rounded-lg bg-slate-50 px-3 py-2 text-sm">
                       {showValues[secret.id] ? secret.password : "••••••••••••"}
                     </code>
-                    <button className="button-small" onClick={() => {
-                      if (showValues[secret.id]) {
-                        setShowValues((old) => ({ ...old, [secret.id]: false }));
-                      } else {
-                        void requestGate("reveal", secret.id);
-                      }
-                    }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                    <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                    <div className="mt-2 flex justify-end gap-2">
+                      <button className="button-small" onClick={() => {
+                        if (showValues[secret.id]) {
+                          setShowValues((old) => ({ ...old, [secret.id]: false }));
+                        } else {
+                          void requestGate("reveal", secret.id);
+                        }
+                      }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                      <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                    </div>
                   </div>
                   {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
                   {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
@@ -507,8 +515,6 @@ export default function VaultHome() {
             </div>
           </div>
         </section>
-
-        {message && <p role="status" className="mt-5 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
 
         <button
           type="button"
@@ -543,7 +549,6 @@ export default function VaultHome() {
                 </div>
                 <button type="button" disabled={busy} onClick={() => setIsSaveDialogOpen(false)} className="button-small" aria-label="Close save dialog">Close</button>
               </div>
-              {message && <p role="status" className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
               <button
                 disabled={busy}
                 onClick={async () => {
@@ -655,6 +660,7 @@ export default function VaultHome() {
             </form>
           </div>
         )}
+        <Toast toast={toast} onDismiss={dismissToast} />
       </main>
     );
   }
@@ -665,10 +671,10 @@ export default function VaultHome() {
     try {
       const content = await service.current.save();
       downloadVaultFile(content);
-      setMessage("Encrypted export started.");
+      showToast("Encrypted export started.", "warning");
       return true;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Export failed.");
+      showToast(error instanceof Error ? error.message : "Export failed.", "error");
       return false;
     } finally {
       setBusy(false);
@@ -780,12 +786,11 @@ export default function VaultHome() {
           />
         </div>
 
-        {message && <p role="status" className="mt-4 rounded-lg bg-white p-3 text-center text-sm text-slate-700 shadow-sm">{message}</p>}
-
         <p className="mt-6 text-center text-xs leading-5 text-slate-400">
           This MVP stores no secrets on a server. Keep a secure backup of your vault file. If you lose the file or master password, your secrets cannot be recovered.
         </p>
       </section>
+      <Toast toast={toast} onDismiss={dismissToast} />
     </main>
   );
 }
