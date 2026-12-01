@@ -22,7 +22,8 @@ Open http://localhost:3000.
 
 - **Desktop browsers with File System Access API:** Create/open a `.vault` file and write updates back to the selected file, subject to browser permission.
 - **iPhone/iPad Safari and browsers without that API:** Import the `.vault` file using the file picker and export a newly encrypted `.vault` download after changes. Use the iOS share sheet's **Save to Files** action to save it.
-- No application backend, database, IndexedDB, or cloud sync is used. LocalStorage keeps up to 10 recent vault filenames and public vault IDs so one can be preselected on the next visit; it never stores file handles, passwords, or vault contents.
+- No application backend or cloud sync is used. LocalStorage keeps up to 10 recent vault filenames, public vault IDs, and PIN-prompt preferences; it never stores file handles, passwords, or vault contents.
+- Persistent file-handle storage is optional and disabled by default. Set `NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES=true` in `.env.local` and restart the dev server/rebuild to store previously selected file handles in IndexedDB. IndexedDB stores handles only, never vault contents or passwords. The browser may still ask you to grant access again.
 - Secret fields, including titles and categories, are encrypted inside the vault payload.
 - The first time you enter a vault, the app asks you to create a separate PIN of at least 6 characters. It must differ from the master password and is stored as a salted Argon2id verifier inside the encrypted payload.
 - Adding a secret does not ask for the PIN. Revealing, copying, and deleting secrets ask for it by default. The dashboard checkbox can remember a per-vault preference to skip those prompts on this device; only the preference is stored in LocalStorage, never the PIN.
@@ -38,7 +39,7 @@ Open http://localhost:3000.
 
 Safari does not offer the same persistent direct overwrite API as desktop Chromium browsers. The app therefore uses import/export on iOS.
 
-Recent vaults remember only the filename and public vault ID. For security, the browser requires you to select the matching file again each time; the most recent entry is selected by default. Choose **Forget** to remove an entry from the list.
+Recent vaults remember the filename and public vault ID. With persistent handles disabled, the browser requires you to select the matching file again each time. With the flag enabled, the app can reopen a saved handle when the browser grants permission; otherwise it falls back to the picker. The most recent entry is selected by default. Choose **Forget** to remove an entry and its saved handle.
 
 ## PWA and offline behavior
 

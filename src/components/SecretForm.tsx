@@ -8,7 +8,13 @@ const categories: SecretCategory[] = [
   "Password", "API Key", "Database", "SSH Key", "Private Note", "Other"
 ];
 
-export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promise<boolean> }) {
+export default function SecretForm({
+  onAdd,
+  onCancel
+}: {
+  onAdd: (secret: Secret) => Promise<boolean>;
+  onCancel?: () => void;
+}) {
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<SecretCategory>("Password");
   const [username, setUsername] = useState("");
@@ -24,6 +30,7 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promi
 
     const now = new Date().toISOString();
     setBusy(true);
+    let addedSuccessfully = false;
     try {
       const added = await onAdd({
         id: crypto.randomUUID(),
@@ -44,16 +51,25 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promi
       setSecretValue("");
       setUrl("");
       setNotes("");
+      addedSuccessfully = true;
     } finally {
       setBusy(false);
     }
+    if (addedSuccessfully) onCancel?.();
   }
 
   return (
     <form onSubmit={submit} className="card space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold">Add a secret</h2>
-        <p className="mt-1 text-sm text-slate-500">This entry is encrypted when you save the vault.</p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 id="add-secret-title" className="text-lg font-semibold">Add a secret</h2>
+          <p className="mt-1 text-sm text-slate-500">This entry is encrypted when you save the vault.</p>
+        </div>
+        {onCancel && (
+          <button type="button" disabled={busy} onClick={onCancel} className="button-small" aria-label="Close add secret dialog">
+            Close
+          </button>
+        )}
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="field-label">
@@ -83,7 +99,7 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promi
           <textarea className="field min-h-20" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional private details..." />
         </label>
       </div>
-      <button disabled={busy} className="button-primary" type="submit">{busy ? "Adding..." : "Add to vault"}</button>
+      <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? "Adding..." : "Add to vault"}</button>
     </form>
   );
 }

@@ -5,7 +5,7 @@ Short orientation for coding tasks. Source code and `README.md` remain authorita
 ## Project at a glance
 
 - Next.js 14 App Router, React 18, TypeScript strict mode, Tailwind CSS.
-- Local-first encrypted secret vault. There is no backend, database, IndexedDB, or cloud sync. LocalStorage holds up to 10 recent vault filenames/public IDs and per-vault PIN-prompt preferences only.
+- Local-first encrypted secret vault. There is no backend or cloud sync. LocalStorage holds recent filenames/public vault IDs and per-vault PIN-prompt preferences. Optional IndexedDB file-handle persistence is disabled unless `NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES=true`.
 - Browser crypto uses Argon2id (`hash-wasm`) to derive a key-encryption key and AES-256-GCM to encrypt the data-encryption key and vault payload.
 - The first time a vault is entered, the user creates a separate PIN (minimum 6 characters). Its salted Argon2id verifier is stored inside the encrypted payload and gates reveal/copy/delete actions, but not adding secrets; this is not a second encryption layer. Creating or resetting it immediately writes the encrypted vault or exports an updated file.
 - By default, reveal/copy/delete prompt for the PIN. A per-vault preference can skip those prompts on this device; LocalStorage stores only that boolean preference, never the PIN.
@@ -25,12 +25,13 @@ Short orientation for coding tasks. Source code and `README.md` remain authorita
 | Crypto | `src/services/crypto/` | Argon2id parameters/key derivation, AES-GCM, and base64 encoding |
 | File I/O | `src/services/storage/file-storage.ts` | File System Access API and download fallback |
 | Recent vaults | `src/services/storage/recent-vaults.ts` | Persists a small list of public vault IDs and filenames in LocalStorage; never stores handles or contents |
+| Persistent file handles | `src/services/storage/persistent-file-handles.ts` | Feature-flagged IndexedDB storage for user-selected handles only |
 | PWA shell | `public/manifest.webmanifest`, `public/sw.js`, `public/offline.html` | Install metadata, restricted offline caching, and offline fallback |
 | Types | `src/types/vault.ts` | Secret, payload, KDF metadata, and version 1 envelope types |
 
 Typical flow: UI asks `VaultService` to create/unlock; service decrypts/encrypts; UI passes serialized ciphertext to the storage helpers. Imported-file workflows have no persistent file handle, so edits need an encrypted export.
 
-Recent vault selection is remembered between visits, but browser file access is not. The user selects the corresponding `.vault` file again before unlock; IndexedDB is not used.
+Recent vault selection is remembered between visits. When the persistent-handle flag is enabled, the selected handle is retrieved from IndexedDB and the browser's permission is checked/requested; if unavailable, the existing file picker is used.
 
 ## Invariants to preserve
 
@@ -41,6 +42,7 @@ Recent vault selection is remembered between visits, but browser file access is 
 - Validate untrusted imported JSON and bound file/payload sizes before expensive processing. Keep format version changes explicit and compatible with migration needs.
 - Do not add plaintext persistence, network transmission, logging, or analytics for secret values without a deliberate security review.
 - Recent-vault LocalStorage may contain filenames and vault IDs only. Never store `FileSystemHandle` objects, passwords, or vault contents there.
+- IndexedDB file-handle persistence is opt-in and stores only user-selected handles keyed by public vault ID. Never store vault contents, master passwords, or PINs there.
 - `lock()` clears service references and the UI clears displayed secrets/password/search/revealed values. Browser memory cannot guarantee secure erasure.
 
 ## Developer workflow

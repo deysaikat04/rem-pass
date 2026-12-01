@@ -7,6 +7,7 @@ import { VaultService } from "@/services/vault/vault-service";
 import {
   createPhysicalVault,
   openPhysicalVault,
+  openRememberedPhysicalVault,
   readPhysicalVault,
   writePhysicalVault,
   ensureWritePermission,
@@ -19,6 +20,7 @@ import {
   type RecentVault
 } from "@/services/storage/recent-vaults";
 import { setSkipPinPrompts as persistSkipPinPrompts, shouldSkipPinPrompts } from "@/services/storage/pin-preferences";
+import { deletePersistentFileHandle, savePersistentFileHandle } from "@/services/storage/persistent-file-handles";
 
 type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
 
@@ -29,6 +31,8 @@ export default function VaultHome() {
   const expectedVaultIdForImport = useRef<string | null>(null);
 
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
+  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [search, setSearch] = useState("");
@@ -74,6 +78,7 @@ export default function VaultHome() {
     setRecentVaults(nextVaults);
     setSelectedRecentVaultId(nextSelectedId);
     writeRecentVaults({ vaults: nextVaults, selectedVaultId: nextSelectedId });
+    void deletePersistentFileHandle(vaultId);
   }
 
   function requestGate(action: Exclude<GateAction, "setup" | "reset">, secretId?: string): Promise<boolean> {
@@ -230,6 +235,7 @@ export default function VaultHome() {
       const vaultId = service.current.getVaultId();
       rememberVault(vaultId, handle?.name ?? "my-vault.vault");
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      if (handle) await savePersistentFileHandle(vaultId, handle);
 
       setPassword("");
       setSecrets([]);
@@ -252,15 +258,47 @@ export default function VaultHome() {
 
     setBusy(true);
     try {
-      const handle = await openPhysicalVault();
-      if (!handle) return;
+      let handle = selectedRecentVaultId
+        ? await openRememberedPhysicalVault(selectedRecentVaultId)
+        : null;
+      let content: string | null = null;
 
-      const content = await readPhysicalVault(handle);
-      await service.current.unlock(content, password, selectedRecentVaultId);
+      if (handle) {
+        try {
+          content = await readPhysicalVault(handle);
+        } catch {
+          await deletePersistentFileHandle(selectedRecentVaultId!);
+          handle = null;
+        }
+      }
+
+      if (handle && content !== null) {
+        try {
+          await service.current.unlock(content, password, selectedRecentVaultId);
+        } catch (error) {
+          if (error instanceof Error && error.message === "That is not the selected recent vault file.") {
+            service.current.lock();
+            await deletePersistentFileHandle(selectedRecentVaultId!);
+            handle = null;
+          } else {
+            throw error;
+          }
+        }
+      }
+
+      if (!handle) {
+        handle = await openPhysicalVault();
+        if (!handle) return;
+        content = await readPhysicalVault(handle);
+        await service.current.unlock(content, password, selectedRecentVaultId);
+      }
+
+      if (!handle) return;
       fileHandle.current = handle;
       const vaultId = service.current.getVaultId();
       rememberVault(vaultId, handle.name);
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      await savePersistentFileHandle(vaultId, handle);
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
@@ -284,6 +322,7 @@ export default function VaultHome() {
       const vaultId = service.current.getVaultId();
       rememberVault(vaultId, file.name);
       setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      await deletePersistentFileHandle(vaultId);
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
@@ -315,13 +354,15 @@ export default function VaultHome() {
   }
 
   async function saveVault() {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     setMessage("");
     try {
       setMessage(await persistVault());
+      return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -358,6 +399,8 @@ export default function VaultHome() {
     setSearch("");
     setShowValues({});
     setScreen("home");
+    setIsAddDialogOpen(false);
+    setIsSaveDialogOpen(false);
     setMessage("Vault locked.");
   }
 
@@ -378,7 +421,7 @@ export default function VaultHome() {
                 : "Confirm access";
 
     return (
-      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+      <main className="mx-auto w-full max-w-5xl px-3 py-6 sm:px-6 sm:py-8">
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -388,100 +431,149 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <button disabled={busy} onClick={lockVault} className="button-secondary">Lock vault <span aria-hidden>↗</span></button>
+          <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row">
+            <button disabled={busy} onClick={() => {
+              setMessage("");
+              setIsSaveDialogOpen(true);
+            }} className="button-primary w-full sm:w-auto">Save changes</button>
+            <button disabled={busy} onClick={lockVault} className="button-secondary w-full sm:w-auto">Lock vault <span aria-hidden>↗</span></button>
+          </div>
         </header>
 
         <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <strong>Encrypted local file.</strong> Your secrets are encrypted in the browser before they are written to your selected vault file. This app does not upload vault contents to a server.
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[1.15fr_.85fr]">
-          <section className="space-y-5">
-            <div className="card">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-semibold">Saved secrets</h2>
-                  <p className="text-sm text-slate-500">Search by title, category or username.</p>
-                </div>
-                <input className="field max-w-xs" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." />
-              </div>
-              <div className="mt-4 space-y-3">
-                {filtered.length === 0 && <p className="rounded-lg bg-slate-50 p-5 text-center text-sm text-slate-500">No secrets found. Add your first secret using the form.</p>}
-                {filtered.map((secret) => (
-                  <article key={secret.id} className="rounded-xl border border-slate-200 p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="truncate font-semibold">{secret.title}</h3>
-                        <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
-                      </div>
-                      <button onClick={() => deleteSecret(secret.id)} className="text-xs font-medium text-rose-600 hover:underline">Delete</button>
-                    </div>
-                    {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
-                    <div className="mt-2 flex items-center gap-2">
-                      <code className="min-w-0 flex-1 truncate rounded-lg bg-slate-50 px-3 py-2 text-sm">
-                        {showValues[secret.id] ? secret.password : "••••••••••••"}
-                      </code>
-                      <button className="button-small" onClick={() => {
-                        if (showValues[secret.id]) {
-                          setShowValues((old) => ({ ...old, [secret.id]: false }));
-                        } else {
-                          void requestGate("reveal", secret.id);
-                        }
-                      }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                      <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
-                    </div>
-                    {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
-                    {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
-                  </article>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <aside className="space-y-5">
-            <SecretForm onAdd={addSecret} />
-            <div className="card">
-              <h2 className="font-semibold">Save your changes</h2>
-              <p className="mt-1 text-sm text-slate-500">Changes remain in memory until you save the encrypted vault file.</p>
-              <button disabled={busy} onClick={saveVault} className="button-primary mt-4 w-full">
-                {busy ? "Working..." : "Save encrypted vault"}
-              </button>
-              <button disabled={busy} onClick={() => downloadVaultFileFromCurrent()} className="button-secondary mt-2 w-full">
-                Export another copy
-              </button>
-              <label className="mt-4 flex items-start gap-2 text-sm text-slate-600">
-                <input
-                  type="checkbox"
-                  checked={skipPinPrompts}
-                  disabled={busy}
-                  onChange={(event) => {
-                    const skip = event.target.checked;
-                    setSkipPinPrompts(skip);
-                    persistSkipPinPrompts(activeVaultId, skip);
-                  }}
-                  className="mt-1"
-                />
-                <span>Don’t ask for the PIN before revealing, copying, or deleting secrets on this device.</span>
-              </label>
-              {skipPinPrompts && (
-                <p className="text-xs leading-5 text-amber-700">
-                  With this enabled, anyone using the unlocked vault can reveal, copy, or delete secrets without the PIN.
-                </p>
-              )}
-            </div>
-          </aside>
+        <div className="mb-6 rounded-xl border border-slate-200 bg-white p-4">
+          <label className="flex items-start gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={skipPinPrompts}
+              disabled={busy}
+              onChange={(event) => {
+                const skip = event.target.checked;
+                setSkipPinPrompts(skip);
+                persistSkipPinPrompts(activeVaultId, skip);
+              }}
+              className="mt-1"
+            />
+            <span>Don’t ask for the PIN before revealing, copying, or deleting secrets on this device.</span>
+          </label>
+          {skipPinPrompts && (
+            <p className="mt-2 pl-6 text-xs leading-5 text-amber-700">
+              With this enabled, anyone using the unlocked vault can reveal, copy, or delete secrets without the PIN.
+            </p>
+          )}
         </div>
+
+        <section className="mx-auto max-w-4xl">
+          <div className="card">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-semibold">Saved secrets</h2>
+                <p className="text-sm text-slate-500">Search by title, category or username.</p>
+              </div>
+              <input className="field w-full sm:max-w-xs" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." />
+            </div>
+            <div className="mt-4 space-y-3">
+              {filtered.length === 0 && <p className="rounded-lg bg-slate-50 p-5 text-center text-sm text-slate-500">No secrets found. Add your first secret using the + button.</p>}
+              {filtered.map((secret) => (
+                <article key={secret.id} className="rounded-xl border border-slate-200 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="truncate font-semibold">{secret.title}</h3>
+                      <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
+                    </div>
+                    <button onClick={() => deleteSecret(secret.id)} className="min-h-10 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50">Delete</button>
+                  </div>
+                  {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
+                  <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
+                    <code className="min-w-0 truncate rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                      {showValues[secret.id] ? secret.password : "••••••••••••"}
+                    </code>
+                    <button className="button-small" onClick={() => {
+                      if (showValues[secret.id]) {
+                        setShowValues((old) => ({ ...old, [secret.id]: false }));
+                      } else {
+                        void requestGate("reveal", secret.id);
+                      }
+                    }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                    <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                  </div>
+                  {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
+                  {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
 
         {message && <p role="status" className="mt-5 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
 
+        <button
+          type="button"
+          disabled={busy || !service.current.hasAccessPin}
+          onClick={() => setIsAddDialogOpen(true)}
+          aria-label="Add a secret"
+          className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:bottom-8 sm:right-8"
+        >
+          <span aria-hidden="true">+</span>
+        </button>
+
+        {isAddDialogOpen && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="add-secret-title"
+              className="max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto sm:max-h-[calc(100dvh-2rem)]"
+            >
+              <SecretForm onAdd={addSecret} onCancel={() => setIsAddDialogOpen(false)} />
+            </div>
+          </div>
+        )}
+
+        {isSaveDialogOpen && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <div role="dialog" aria-modal="true" aria-labelledby="save-dialog-title" className="card max-h-[calc(100dvh-1.5rem)] w-full max-w-md space-y-4 overflow-y-auto shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 id="save-dialog-title" className="text-lg font-semibold">Save your changes</h2>
+                  <p className="mt-1 text-sm text-slate-500">Changes stay in memory until you save the encrypted vault file.</p>
+                </div>
+                <button type="button" disabled={busy} onClick={() => setIsSaveDialogOpen(false)} className="button-small" aria-label="Close save dialog">Close</button>
+              </div>
+              {message && <p role="status" className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  if (await saveVault()) setIsSaveDialogOpen(false);
+                }}
+                className="button-primary w-full"
+              >
+                {busy ? "Saving..." : "Save encrypted vault"}
+              </button>
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  if (await downloadVaultFileFromCurrent()) setIsSaveDialogOpen(false);
+                }}
+                className="button-secondary w-full"
+              >
+                Export another copy
+              </button>
+            </div>
+          </div>
+        )}
+
         {shownGateAction && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
             <form
               role="dialog"
               aria-modal="true"
               aria-labelledby="pin-title"
               onSubmit={submitGate}
-              className="card w-full max-w-md space-y-4 shadow-2xl"
+              className="card max-h-[calc(100dvh-1.5rem)] w-full max-w-md space-y-4 overflow-y-auto shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
             >
               <div>
                 <h2 id="pin-title" className="text-lg font-semibold">{gateTitle}</h2>
@@ -541,20 +633,20 @@ export default function VaultHome() {
 
               {gateError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{gateError}</p>}
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 {shownGateAction !== "setup" && shownGateAction !== "reset" ? (
-                  <button type="button" onClick={beginAccessPasswordReset} className="text-sm text-slate-500 hover:underline">
+                  <button type="button" onClick={beginAccessPasswordReset} className="min-h-10 self-start text-left text-sm text-slate-500 hover:underline">
                     Forgot PIN? Reset with master password
                   </button>
                 ) : <span />}
-                <div className="ml-auto flex gap-2">
+                <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
                   {shownGateAction !== "setup" && (
-                    <button type="button" onClick={cancelGate} className="button-secondary">Cancel</button>
+                    <button type="button" onClick={cancelGate} className="button-secondary flex-1 sm:flex-none">Cancel</button>
                   )}
                   <button
                     type="submit"
                     disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && (gatePassword.length < 6 || gatePassword !== gateConfirmation))}
-                    className="button-primary"
+                    className="button-primary flex-1 sm:flex-none"
                   >
                     {busy ? "Checking..." : shownGateAction === "setup" ? "Create PIN" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
                   </button>
@@ -567,18 +659,24 @@ export default function VaultHome() {
     );
   }
 
-  async function downloadVaultFileFromCurrent() {
+  async function downloadVaultFileFromCurrent(): Promise<boolean> {
+    if (busy) return false;
+    setBusy(true);
     try {
       const content = await service.current.save();
       downloadVaultFile(content);
       setMessage("Encrypted export started.");
+      return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Export failed.");
+      return false;
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-4 py-12">
+    <main className="flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <div className="brand-mark mx-auto">S</div>
@@ -613,7 +711,7 @@ export default function VaultHome() {
                       type="button"
                       disabled={busy}
                       onClick={() => forgetRecentVault(vault.vaultId)}
-                      className="text-xs text-slate-500 hover:underline"
+                      className="min-h-11 min-w-12 px-2 text-xs text-slate-500 hover:underline"
                       aria-label={`Remove ${vault.name} from recent vaults`}
                     >
                       Forget
@@ -622,7 +720,9 @@ export default function VaultHome() {
                 ))}
               </ul>
               <p className="text-xs leading-5 text-slate-500">
-                Choose the matching vault file each time. The browser does not keep file access between visits.
+                    {process.env.NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES === "true"
+                      ? "The app will try to reopen this file; your browser may ask for permission again."
+                      : "Choose the matching vault file each time. File access is not remembered."}
               </p>
             </div>
           )}
