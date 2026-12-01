@@ -24,6 +24,9 @@ Open http://localhost:3000.
 - **iPhone/iPad Safari and browsers without that API:** Import the `.vault` file using the file picker and export a newly encrypted `.vault` download after changes. Use the iOS share sheet's **Save to Files** action to save it.
 - No application backend, database, IndexedDB, or cloud sync is used. LocalStorage keeps up to 10 recent vault filenames and public vault IDs so one can be preselected on the next visit; it never stores file handles, passwords, or vault contents.
 - Secret fields, including titles and categories, are encrypted inside the vault payload.
+- The first time you enter a vault, the app asks for a separate access password. It is required before adding, revealing, copying, or deleting a secret and is stored as a salted Argon2id verifier inside the encrypted payload. It must differ from the master password.
+- This access password is an in-app action gate, not another encryption layer. The master password remains the cryptographic protection for the vault file; a person who can use developer tools in an unlocked session may bypass the UI gate.
+- Creating or resetting the access password immediately saves to the selected file, or downloads an updated encrypted file when direct file writing is unavailable. Replace the previous file with that export.
 
 ## Important iOS workflow
 

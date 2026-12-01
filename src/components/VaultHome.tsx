@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
 import { VaultService } from "@/services/vault/vault-service";
 import {
@@ -18,6 +19,8 @@ import {
   type RecentVault
 } from "@/services/storage/recent-vaults";
 
+type GateAction = "setup" | "add" | "reveal" | "delete" | "copy" | "reset";
+
 export default function VaultHome() {
   const service = useRef(new VaultService());
   const fileHandle = useRef<VaultFileHandle | null>(null);
@@ -33,6 +36,15 @@ export default function VaultHome() {
   const [showValues, setShowValues] = useState<Record<string, boolean>>({});
   const [recentVaults, setRecentVaults] = useState<RecentVault[]>([]);
   const [selectedRecentVaultId, setSelectedRecentVaultId] = useState<string | null>(null);
+  const [gateAction, setGateAction] = useState<GateAction | null>(null);
+  const [gatePassword, setGatePassword] = useState("");
+  const [gateConfirmation, setGateConfirmation] = useState("");
+  const [resetMasterPassword, setResetMasterPassword] = useState("");
+  const [gateError, setGateError] = useState("");
+  const [pendingSecret, setPendingSecret] = useState<Secret | null>(null);
+  const [pendingSecretId, setPendingSecretId] = useState<string | null>(null);
+  const gateResolver = useRef<((authorized: boolean) => void) | null>(null);
+  const resumeActionAfterReset = useRef<GateAction | null>(null);
 
   useEffect(() => {
     const saved = readRecentVaults();
@@ -61,6 +73,136 @@ export default function VaultHome() {
     setRecentVaults(nextVaults);
     setSelectedRecentVaultId(nextSelectedId);
     writeRecentVaults({ vaults: nextVaults, selectedVaultId: nextSelectedId });
+  }
+
+  function requestGate(action: Exclude<GateAction, "setup" | "reset">, secretId?: string): Promise<boolean> {
+    if (!service.current.hasAccessPassword || gateResolver.current) return Promise.resolve(false);
+    setPendingSecretId(secretId ?? null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setGateError("");
+    setGateAction(action);
+    return new Promise((resolve) => {
+      gateResolver.current = resolve;
+    });
+  }
+
+  function finishGate(authorized: boolean) {
+    const resolve = gateResolver.current;
+    gateResolver.current = null;
+    setGateAction(null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+    setPendingSecret(null);
+    setPendingSecretId(null);
+    resolve?.(authorized);
+  }
+
+  function applyAuthorizedAction(action: Exclude<GateAction, "setup" | "reset">) {
+    if (action === "add" && pendingSecret) {
+      service.current.addSecret(pendingSecret);
+      setSecrets(service.current.getSecrets());
+      setMessage("Secret added. Save the vault to persist your changes.");
+    } else if (action === "reveal" && pendingSecretId) {
+      setShowValues((old) => ({ ...old, [pendingSecretId]: true }));
+    } else if (action === "delete" && pendingSecretId) {
+      service.current.deleteSecret(pendingSecretId);
+      setSecrets(service.current.getSecrets());
+      setShowValues((old) => {
+        const next = { ...old };
+        delete next[pendingSecretId];
+        return next;
+      });
+      setMessage("Secret deleted. Save the vault to persist the change.");
+    } else if (action === "copy" && pendingSecretId) {
+      const secret = service.current.getSecrets().find((item) => item.id === pendingSecretId);
+      if (secret?.password) {
+        void navigator.clipboard.writeText(secret.password)
+          .then(() => setMessage("Secret copied. Remember to clear your clipboard."))
+          .catch(() => setMessage("Clipboard access is unavailable in this browser."));
+      }
+    }
+  }
+
+  async function submitGate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const action = gateAction ?? (service.current.hasAccessPassword ? null : "setup");
+    if (!action) return;
+
+    if (action === "setup" || action === "reset") {
+      if (gatePassword !== gateConfirmation) {
+        setGateError("The access passwords do not match.");
+        return;
+      }
+      if (gatePassword.length < 12) {
+        setGateError("Use an access password with at least 12 characters.");
+        return;
+      }
+    }
+
+    setBusy(true);
+    setGateError("");
+    try {
+      if (action === "setup") {
+        setGateAction("setup");
+        await service.current.setAccessPassword(gatePassword);
+        const persistenceMessage = await persistVault();
+        setMessage(`Access password created. ${persistenceMessage}`);
+        setGateAction(null);
+        setGatePassword("");
+        setGateConfirmation("");
+        return;
+      }
+
+      if (action === "reset") {
+        await service.current.resetAccessPassword(resetMasterPassword, gatePassword);
+        const persistenceMessage = await persistVault();
+        const resumeAction = resumeActionAfterReset.current;
+        resumeActionAfterReset.current = null;
+        if (resumeAction && resumeAction !== "setup" && resumeAction !== "reset") {
+          applyAuthorizedAction(resumeAction);
+        }
+        finishGate(true);
+        setMessage(`Access password reset. ${persistenceMessage}`);
+        return;
+      }
+
+      if (!(await service.current.verifyAccessPassword(gatePassword))) {
+        setGateError("That access password is incorrect.");
+        return;
+      }
+      applyAuthorizedAction(action);
+      finishGate(true);
+    } catch (error) {
+      setGateError(error instanceof Error ? error.message : "Could not verify the access password.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function beginAccessPasswordReset() {
+    if (gateAction && gateAction !== "setup" && gateAction !== "reset") {
+      resumeActionAfterReset.current = gateAction;
+    }
+    setGateAction("reset");
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+  }
+
+  function cancelGate() {
+    if (gateAction === "reset" && resumeActionAfterReset.current) {
+      setGateAction(resumeActionAfterReset.current);
+      resumeActionAfterReset.current = null;
+      setGatePassword("");
+      setResetMasterPassword("");
+      setGateError("");
+      return;
+    }
+    finishGate(false);
   }
 
   async function createVault() {
@@ -148,27 +290,30 @@ export default function VaultHome() {
     }
   }
 
+  async function persistVault(): Promise<string> {
+    const content = await service.current.save();
+    const handle = fileHandle.current;
+
+    if (handle) {
+      const permitted = await ensureWritePermission(handle);
+      if (!permitted) {
+        downloadVaultFile(content);
+        return "Write permission was not granted; an encrypted export was downloaded instead.";
+      }
+      await writePhysicalVault(handle, content);
+      return "Vault saved successfully.";
+    }
+
+    downloadVaultFile(content);
+    return "An encrypted export started. Save it and replace your previous file.";
+  }
+
   async function saveVault() {
     if (busy) return;
     setBusy(true);
     setMessage("");
     try {
-      const content = await service.current.save();
-      const handle = fileHandle.current;
-
-      if (handle) {
-        const permitted = await ensureWritePermission(handle);
-        if (!permitted) {
-          downloadVaultFile(content);
-          setMessage("Write permission was not granted. An encrypted export was downloaded instead.");
-        } else {
-          await writePhysicalVault(handle, content);
-          setMessage("Vault saved successfully.");
-        }
-      } else {
-        downloadVaultFile(content);
-        setMessage("Encrypted vault export started. Save it and replace your previous file.");
-      }
+      setMessage(await persistVault());
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.");
     } finally {
@@ -176,20 +321,28 @@ export default function VaultHome() {
     }
   }
 
-  function addSecret(secret: Secret) {
-    service.current.addSecret(secret);
-    setSecrets(service.current.getSecrets());
-    setMessage("Secret added. Save the vault to persist your changes.");
+  async function addSecret(secret: Secret): Promise<boolean> {
+    if (!service.current.hasAccessPassword) return false;
+    setPendingSecret(secret);
+    return requestGate("add");
   }
 
   function deleteSecret(id: string) {
     if (!window.confirm("Delete this secret? Save the vault to persist the change.")) return;
-    service.current.deleteSecret(id);
-    setSecrets(service.current.getSecrets());
-    setMessage("Secret deleted. Save the vault to persist your changes.");
+    void requestGate("delete", id);
   }
 
   function lockVault() {
+    gateResolver.current?.(false);
+    gateResolver.current = null;
+    resumeActionAfterReset.current = null;
+    setGateAction(null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+    setPendingSecret(null);
+    setPendingSecretId(null);
     service.current.lock();
     fileHandle.current = null;
     setSecrets([]);
@@ -207,6 +360,15 @@ export default function VaultHome() {
   );
 
   if (screen === "dashboard") {
+    const shownGateAction = gateAction ?? (service.current.hasAccessPassword ? null : "setup");
+    const gateTitle = shownGateAction === "setup" ? "Create an access password"
+      : shownGateAction === "reset" ? "Reset the access password"
+        : shownGateAction === "add" ? "Confirm adding this secret"
+          : shownGateAction === "reveal" ? "Confirm revealing this secret"
+            : shownGateAction === "delete" ? "Confirm deleting this secret"
+              : shownGateAction === "copy" ? "Confirm copying this secret"
+                : "Confirm access";
+
     return (
       <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
@@ -218,7 +380,7 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <button onClick={lockVault} className="button-secondary">Lock vault <span aria-hidden>↗</span></button>
+          <button disabled={busy} onClick={lockVault} className="button-secondary">Lock vault <span aria-hidden>↗</span></button>
         </header>
 
         <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
@@ -251,16 +413,14 @@ export default function VaultHome() {
                       <code className="min-w-0 flex-1 truncate rounded-lg bg-slate-50 px-3 py-2 text-sm">
                         {showValues[secret.id] ? secret.password : "••••••••••••"}
                       </code>
-                      <button className="button-small" onClick={() => setShowValues((old) => ({ ...old, [secret.id]: !old[secret.id] }))}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                      <button className="button-small" onClick={async () => {
-                        if (!secret.password) return;
-                        try {
-                          await navigator.clipboard.writeText(secret.password);
-                          setMessage("Secret copied. Remember to clear your clipboard.");
-                        } catch {
-                          setMessage("Clipboard access is unavailable in this browser.");
+                      <button className="button-small" onClick={() => {
+                        if (showValues[secret.id]) {
+                          setShowValues((old) => ({ ...old, [secret.id]: false }));
+                        } else {
+                          void requestGate("reveal", secret.id);
                         }
-                      }}>Copy</button>
+                      }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                      <button className="button-small" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
                     </div>
                     {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
                     {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
@@ -286,6 +446,96 @@ export default function VaultHome() {
         </div>
 
         {message && <p role="status" className="mt-5 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
+
+        {shownGateAction && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+            <form
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="access-password-title"
+              onSubmit={submitGate}
+              className="card w-full max-w-md space-y-4 shadow-2xl"
+            >
+              <div>
+                <h2 id="access-password-title" className="text-lg font-semibold">{gateTitle}</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  {shownGateAction === "setup"
+                    ? "Create a separate password for adding, revealing, copying, and deleting secrets. It must differ from your master password. This is an action check, not a second encryption layer."
+                    : shownGateAction === "reset"
+                      ? "Verify your master password and choose a new, different access password."
+                      : "Enter the separate access password you created for this vault."}
+                </p>
+              </div>
+
+              {shownGateAction === "reset" && (
+                <label className="field-label">
+                  Master password
+                  <input
+                    autoFocus
+                    required
+                    minLength={12}
+                    className="field"
+                    type="password"
+                    autoComplete="current-password"
+                    value={resetMasterPassword}
+                    onChange={(event) => setResetMasterPassword(event.target.value)}
+                  />
+                </label>
+              )}
+
+              <label className="field-label">
+                {shownGateAction === "setup" || shownGateAction === "reset" ? "New access password" : "Access password"}
+                <input
+                  autoFocus={shownGateAction !== "reset"}
+                  required
+                  minLength={shownGateAction === "setup" || shownGateAction === "reset" ? 12 : undefined}
+                  className="field"
+                  type="password"
+                  autoComplete={shownGateAction === "setup" || shownGateAction === "reset" ? "new-password" : "off"}
+                  value={gatePassword}
+                  onChange={(event) => setGatePassword(event.target.value)}
+                />
+              </label>
+
+              {(shownGateAction === "setup" || shownGateAction === "reset") && (
+                <label className="field-label">
+                  Confirm access password
+                  <input
+                    required
+                    minLength={12}
+                    className="field"
+                    type="password"
+                    autoComplete="new-password"
+                    value={gateConfirmation}
+                    onChange={(event) => setGateConfirmation(event.target.value)}
+                  />
+                </label>
+              )}
+
+              {gateError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{gateError}</p>}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {shownGateAction !== "setup" && shownGateAction !== "reset" ? (
+                  <button type="button" onClick={beginAccessPasswordReset} className="text-sm text-slate-500 hover:underline">
+                    Forgot access password?
+                  </button>
+                ) : <span />}
+                <div className="ml-auto flex gap-2">
+                  {shownGateAction !== "setup" && (
+                    <button type="button" onClick={cancelGate} className="button-secondary">Cancel</button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && gatePassword !== gateConfirmation)}
+                    className="button-primary"
+                  >
+                    {busy ? "Checking..." : shownGateAction === "setup" ? "Create access password" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
       </main>
     );
   }

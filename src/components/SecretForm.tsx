@@ -8,7 +8,7 @@ const categories: SecretCategory[] = [
   "Password", "API Key", "Database", "SSH Key", "Private Note", "Other"
 ];
 
-export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => void }) {
+export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => Promise<boolean> }) {
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<SecretCategory>("Password");
   const [username, setUsername] = useState("");
@@ -16,29 +16,37 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => void 
   const [url, setUrl] = useState("");
   const [notes, setNotes] = useState("");
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!title.trim() || !secretValue) return;
+    if (!title.trim() || !secretValue || busy) return;
 
     const now = new Date().toISOString();
-    onAdd({
-      id: crypto.randomUUID(),
-      title: title.trim(),
-      category,
-      username: username || undefined,
-      password: secretValue,
-      url: url || undefined,
-      notes: notes || undefined,
-      createdAt: now,
-      updatedAt: now
-    });
+    setBusy(true);
+    try {
+      const added = await onAdd({
+        id: crypto.randomUUID(),
+        title: title.trim(),
+        category,
+        username: username || undefined,
+        password: secretValue,
+        url: url || undefined,
+        notes: notes || undefined,
+        createdAt: now,
+        updatedAt: now
+      });
+      if (!added) return;
 
-    setTitle("");
-    setCategory("Password");
-    setUsername("");
-    setSecretValue("");
-    setUrl("");
-    setNotes("");
+      setTitle("");
+      setCategory("Password");
+      setUsername("");
+      setSecretValue("");
+      setUrl("");
+      setNotes("");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -75,7 +83,7 @@ export default function SecretForm({ onAdd }: { onAdd: (secret: Secret) => void 
           <textarea className="field min-h-20" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional private details..." />
         </label>
       </div>
-      <button className="button-primary" type="submit">Add to vault</button>
+      <button disabled={busy} className="button-primary" type="submit">{busy ? "Waiting for password..." : "Add to vault"}</button>
     </form>
   );
 }

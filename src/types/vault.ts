@@ -22,6 +22,11 @@ export interface VaultPayload {
   secrets: Secret[];
   createdAt: string;
   updatedAt: string;
+  accessControl?: {
+    algorithm: "argon2id";
+    salt: string;
+    verifier: string;
+  };
 }
 
 export interface KdfMetadata {

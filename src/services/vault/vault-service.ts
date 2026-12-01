@@ -81,12 +81,33 @@ function validatePayload(value: unknown): asserts value is VaultPayload {
       throw new Error("A secret entry has an invalid structure.");
     }
   }
+
+  if (payload.accessControl !== undefined) {
+    const accessControl = payload.accessControl;
+    if (
+      !accessControl ||
+      accessControl.algorithm !== "argon2id" ||
+      typeof accessControl.salt !== "string" ||
+      typeof accessControl.verifier !== "string"
+    ) {
+      throw new Error("Vault access control is invalid.");
+    }
+
+    try {
+      if (fromBase64(accessControl.salt).length !== 16 || fromBase64(accessControl.verifier).length !== 32) {
+        throw new Error();
+      }
+    } catch {
+      throw new Error("Vault access control is invalid.");
+    }
+  }
 }
 
 export class VaultService {
   private vault?: VaultFile;
   private dek?: CryptoKey;
   private payload?: VaultPayload;
+  private masterPasswordFingerprint?: Uint8Array;
 
   get isUnlocked(): boolean {
     return Boolean(this.vault && this.dek && this.payload);
@@ -97,6 +118,10 @@ export class VaultService {
     return this.vault.vaultId;
   }
 
+  get hasAccessPassword(): boolean {
+    return Boolean(this.payload?.accessControl);
+  }
+
   async create(password: string): Promise<string> {
     if (password.length < 12) {
       throw new Error("Use a master password with at least 12 characters.");
@@ -104,7 +129,9 @@ export class VaultService {
 
     const salt = randomBytes(16);
     const rawKek = await deriveKek(password, salt);
+    this.masterPasswordFingerprint = await fingerprintKey(rawKek);
     const kek = await importAesKey(rawKek);
+    rawKek.fill(0);
 
     const rawDek = randomBytes(32);
     const dek = await importAesKey(rawDek);
@@ -116,6 +143,7 @@ export class VaultService {
       kek,
       aad(vaultId, "key-envelope")
     );
+    rawDek.fill(0);
 
     const payload: VaultPayload = {
       secrets: [],
@@ -189,6 +217,7 @@ export class VaultService {
     if (rawDek.length !== 32) throw new Error("Invalid vault encryption key.");
 
     const dek = await importAesKey(rawDek);
+    rawDek.fill(0);
     const rawPayload = await decryptBytes(
       vault.payload.ciphertext,
       vault.payload.iv,
@@ -208,6 +237,74 @@ export class VaultService {
     this.vault = vault;
     this.dek = dek;
     this.payload = payload;
+    this.masterPasswordFingerprint = await fingerprintKey(rawKek);
+    rawKek.fill(0);
+  }
+
+  async setAccessPassword(password: string): Promise<void> {
+    if (!this.vault || !this.payload || !this.masterPasswordFingerprint) {
+      throw new Error("Vault is locked.");
+    }
+    if (password.length < 12) {
+      throw new Error("Use an access password with at least 12 characters.");
+    }
+
+    const masterCandidate = await deriveKek(password, fromBase64(this.vault.kdf.salt));
+    const candidateFingerprint = await fingerprintKey(masterCandidate);
+    masterCandidate.fill(0);
+    if (constantTimeEqual(candidateFingerprint, this.masterPasswordFingerprint)) {
+      throw new Error("The access password must be different from the master password.");
+    }
+
+    const salt = randomBytes(16);
+    const accessKey = await deriveKek(password, salt);
+    const verifier = await fingerprintKey(accessKey);
+    accessKey.fill(0);
+    this.payload.accessControl = {
+      algorithm: "argon2id",
+      salt: toBase64(salt),
+      verifier: toBase64(verifier)
+    };
+  }
+
+  async verifyAccessPassword(password: string): Promise<boolean> {
+    if (!this.payload?.accessControl) return false;
+    const accessControl = this.payload.accessControl;
+    const salt = fromBase64(accessControl.salt);
+    const expected = fromBase64(accessControl.verifier);
+    const candidate = await deriveKek(password, salt);
+    const actual = await fingerprintKey(candidate);
+    candidate.fill(0);
+    return constantTimeEqual(actual, expected);
+  }
+
+  async resetAccessPassword(masterPassword: string, nextAccessPassword: string): Promise<void> {
+    if (!this.vault || !this.dek || !this.payload) {
+      throw new Error("Vault is locked.");
+    }
+
+    const rawKek = await deriveKek(masterPassword, fromBase64(this.vault.kdf.salt));
+    let rawDek: Uint8Array;
+    try {
+      rawDek = await decryptBytes(
+        this.vault.keyEnvelope.ciphertext,
+        this.vault.keyEnvelope.iv,
+        await importAesKey(rawKek),
+        aad(this.vault.vaultId, "key-envelope")
+      );
+    } catch {
+      rawKek.fill(0);
+      throw new Error("Master password is incorrect.");
+    }
+    if (rawDek.length !== 32) {
+      rawDek.fill(0);
+      rawKek.fill(0);
+      throw new Error("Master password is incorrect.");
+    }
+    rawDek.fill(0);
+    this.masterPasswordFingerprint = await fingerprintKey(rawKek);
+    rawKek.fill(0);
+    await this.setAccessPassword(nextAccessPassword);
   }
 
   async save(): Promise<string> {
@@ -257,5 +354,19 @@ export class VaultService {
     this.vault = undefined;
     this.dek = undefined;
     this.payload = undefined;
+    this.masterPasswordFingerprint = undefined;
   }
+}
+
+async function fingerprintKey(key: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", key));
+}
+
+function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {
+  let difference = left.length ^ right.length;
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    difference |= (left[index] ?? 0) ^ (right[index] ?? 0);
+  }
+  return difference === 0;
 }
