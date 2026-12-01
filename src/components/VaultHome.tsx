@@ -35,6 +35,8 @@ export default function VaultHome() {
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
+  const [editingSecret, setEditingSecret] = useState<Secret | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<Secret | null>(null);
   const [password, setPassword] = useState("");
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [search, setSearch] = useState("");
@@ -377,15 +379,25 @@ export default function VaultHome() {
 
   async function addSecret(secret: Secret): Promise<boolean> {
     if (!service.current.hasAccessPin) return false;
-    service.current.addSecret(secret);
+    if (editingSecret) {
+      service.current.updateSecret(secret);
+      showToast("Secret updated. Save the vault to persist your changes.");
+    } else {
+      service.current.addSecret(secret);
+      showToast("New secret added. Save the vault to persist your changes.");
+    }
     setSecrets(service.current.getSecrets());
-    showToast("New secret added. Save the vault to persist your changes.", "success");
     return true;
   }
 
+  function closeSecretDialog() {
+    setIsAddDialogOpen(false);
+    setEditingSecret(null);
+  }
+
   function deleteSecret(id: string) {
-    if (!window.confirm("Delete this secret? Save the vault to persist the change.")) return;
-    void requestGate("delete", id);
+    const secret = secrets.find((item) => item.id === id);
+    if (secret) setDeleteCandidate(secret);
   }
 
   function lockVault() {
@@ -408,6 +420,8 @@ export default function VaultHome() {
     setScreen("home");
     setIsAddDialogOpen(false);
     setIsSaveDialogOpen(false);
+    setEditingSecret(null);
+    setDeleteCandidate(null);
     showToast("Vault locked.");
   }
 
@@ -490,7 +504,18 @@ export default function VaultHome() {
                       <h3 className="truncate font-semibold">{secret.title}</h3>
                       <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
                     </div>
-                    <button onClick={() => deleteSecret(secret.id)} className="min-h-10 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50">Delete</button>
+                    <div className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSecret(secret);
+                          setIsAddDialogOpen(true);
+                        }}
+                        className="button-small"
+                        aria-label={`Edit ${secret.title}`}
+                      >Edit</button>
+                      <button onClick={() => deleteSecret(secret.id)} className="min-h-10 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50">Delete</button>
+                    </div>
                   </div>
                   {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
                   <div className="mt-2 min-w-0">
@@ -519,7 +544,10 @@ export default function VaultHome() {
         <button
           type="button"
           disabled={busy || !service.current.hasAccessPin}
-          onClick={() => setIsAddDialogOpen(true)}
+          onClick={() => {
+            setEditingSecret(null);
+            setIsAddDialogOpen(true);
+          }}
           aria-label="Add a secret"
           className="fixed bottom-5 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:bottom-8 sm:right-8"
         >
@@ -534,7 +562,12 @@ export default function VaultHome() {
               aria-labelledby="add-secret-title"
               className="max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto sm:max-h-[calc(100dvh-2rem)]"
             >
-              <SecretForm onAdd={addSecret} onCancel={() => setIsAddDialogOpen(false)} />
+              <SecretForm
+                key={editingSecret?.id ?? "new-secret"}
+                initialSecret={editingSecret ?? undefined}
+                onAdd={addSecret}
+                onCancel={closeSecretDialog}
+              />
             </div>
           </div>
         )}
@@ -567,6 +600,31 @@ export default function VaultHome() {
               >
                 Export another copy
               </button>
+            </div>
+          </div>
+        )}
+
+        {deleteCandidate && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <div role="dialog" aria-modal="true" aria-labelledby="delete-secret-title" className="card w-full max-w-md space-y-4 shadow-2xl">
+              <div>
+                <h2 id="delete-secret-title" className="text-lg font-semibold">Delete this secret?</h2>
+                <p className="mt-2 break-words text-sm text-slate-600">
+                  Delete <strong>{deleteCandidate.title}</strong>? Save the vault to persist this change.
+                </p>
+              </div>
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button type="button" onClick={() => setDeleteCandidate(null)} className="button-secondary w-full sm:w-auto">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = deleteCandidate.id;
+                    setDeleteCandidate(null);
+                    void requestGate("delete", id);
+                  }}
+                  className="button-primary w-full bg-rose-700 hover:bg-rose-800 sm:w-auto"
+                >Delete secret</button>
+              </div>
             </div>
           </div>
         )}

@@ -10,17 +10,19 @@ const categories: SecretCategory[] = [
 
 export default function SecretForm({
   onAdd,
-  onCancel
+  onCancel,
+  initialSecret
 }: {
   onAdd: (secret: Secret) => Promise<boolean>;
   onCancel?: () => void;
+  initialSecret?: Secret;
 }) {
-  const [title, setTitle] = useState("");
-  const [category, setCategory] = useState<SecretCategory>("Password");
-  const [username, setUsername] = useState("");
-  const [secretValue, setSecretValue] = useState("");
-  const [url, setUrl] = useState("");
-  const [notes, setNotes] = useState("");
+  const [title, setTitle] = useState(initialSecret?.title ?? "");
+  const [category, setCategory] = useState<SecretCategory>(initialSecret?.category ?? "Password");
+  const [username, setUsername] = useState(initialSecret?.username ?? "");
+  const [secretValue, setSecretValue] = useState(initialSecret?.password ?? "");
+  const [url, setUrl] = useState(initialSecret?.url ?? "");
+  const [notes, setNotes] = useState(initialSecret?.notes ?? "");
 
   const [busy, setBusy] = useState(false);
 
@@ -33,14 +35,14 @@ export default function SecretForm({
     let addedSuccessfully = false;
     try {
       const added = await onAdd({
-        id: crypto.randomUUID(),
+        id: initialSecret?.id ?? crypto.randomUUID(),
         title: title.trim(),
         category,
         username: username || undefined,
         password: secretValue,
         url: url || undefined,
         notes: notes || undefined,
-        createdAt: now,
+        createdAt: initialSecret?.createdAt ?? now,
         updatedAt: now
       });
       if (!added) return;
@@ -62,7 +64,7 @@ export default function SecretForm({
     <form onSubmit={submit} className="card space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 id="add-secret-title" className="text-lg font-semibold">Add a secret</h2>
+          <h2 id="add-secret-title" className="text-lg font-semibold">{initialSecret ? "Edit secret" : "Add a secret"}</h2>
           <p className="mt-1 text-sm text-slate-500">This entry is encrypted when you save the vault.</p>
         </div>
         {onCancel && (
@@ -99,7 +101,7 @@ export default function SecretForm({
           <textarea className="field min-h-20" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Additional private details..." />
         </label>
       </div>
-      <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? "Adding..." : "Add to vault"}</button>
+      <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? (initialSecret ? "Saving..." : "Adding...") : (initialSecret ? "Save changes" : "Add to vault")}</button>
     </form>
   );
 }
