@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { Secret, SecretCategory } from "@/types/vault";
+import Icon from "./Icon";
 
 const categories: SecretCategory[] = [
   "Password", "API Key", "Database", "SSH Key", "Private Note", "Other"
@@ -71,7 +72,7 @@ export default function SecretForm({
         </div>
         {onCancel && (
           <button type="button" disabled={busy} onClick={onCancel} className="button-small" aria-label={initialSecret ? "Close edit secret dialog" : "Close add secret dialog"}>
-            Close
+            <Icon name="close" />Close
           </button>
         )}
       </div>
@@ -105,11 +106,14 @@ export default function SecretForm({
       </div>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
         {initialSecret && onDelete ? (
-          <button type="button" disabled={busy} onClick={() => onDelete(initialSecret)} className="min-h-11 rounded-lg px-4 text-sm font-semibold text-rose-700 hover:bg-rose-50">
-            Delete secret
+          <button type="button" disabled={busy} onClick={() => onDelete(initialSecret)} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-rose-700 hover:bg-rose-50 sm:w-auto">
+            <Icon name="trash" />Delete secret
           </button>
         ) : <span />}
-        <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">{busy ? (initialSecret ? "Saving..." : "Adding...") : (initialSecret ? "Save changes" : "Add to vault")}</button>
+        <button disabled={busy} className="button-primary w-full sm:w-auto" type="submit">
+          <Icon name={initialSecret ? "save" : "plus"} />
+          {busy ? (initialSecret ? "Saving..." : "Adding...") : (initialSecret ? "Save changes" : "Add to vault")}
+        </button>
       </div>
     </form>
   );
