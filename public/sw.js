@@ -1,12 +1,13 @@
-const CACHE_VERSION = "secret-vault-v2";
+const CACHE_VERSION = "secret-vault-v3";
 const APP_CACHE = `${CACHE_VERSION}-app`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const OFFLINE_URL = "/offline.html";
-const APP_ROUTES = ["/", "/free", "/paid"];
+const APP_ROUTES = ["/", "/free", "/paid", "/about"];
 const SHELL_URLS = [
   "/",
   "/free",
   "/paid",
+  "/about",
   OFFLINE_URL,
   "/manifest.webmanifest"
 ];
