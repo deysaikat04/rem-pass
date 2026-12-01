@@ -260,6 +260,14 @@ html.dark .save-bar .button-secondary {
 }
 
 @media (max-width: 639px) {
+  .safe-area-top {
+    padding-top: calc(1.5rem + env(safe-area-inset-top));
+  }
+
+  .safe-area-fixed-top {
+    top: calc(1rem + env(safe-area-inset-top));
+  }
+
   .card {
     padding: 16px;
     border-radius: 16px;

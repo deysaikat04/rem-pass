@@ -33,7 +33,7 @@ export default function Toast({
   if (!toast) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-x-3 top-3 z-[60] flex justify-center sm:inset-x-auto sm:right-5 sm:top-5 sm:justify-end">
+    <div className="safe-area-fixed-top pointer-events-none fixed inset-x-3 top-3 z-[60] flex justify-center sm:inset-x-auto sm:right-5 sm:top-5 sm:justify-end">
       <div
         role={toast.tone === "error" ? "alert" : "status"}
         aria-live={toast.tone === "error" ? "assertive" : "polite"}

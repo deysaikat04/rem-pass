@@ -21,7 +21,7 @@ Open http://localhost:3000.
 ## How it works
 
 - **Desktop browsers with File System Access API:** Create/open a `.vault` file and write updates back to the selected file, subject to browser permission.
-- **iPhone/iPad Safari and browsers without that API:** Import the `.vault` file using the file picker and export a newly encrypted `.vault` download after changes. Use the iOS share sheet's **Save to Files** action to save it.
+- **iPhone/iPad Safari and browsers without that API:** Import the `.vault` or `.vault.json` file using the file picker and export a newly encrypted `.vault.json` download after changes. Use the iOS share sheet's **Save to Files** action to save it.
 - No application backend or cloud sync is used. LocalStorage keeps up to 10 recent vault filenames, public vault IDs, and PIN-prompt preferences; it never stores file handles, passwords, or vault contents.
 - Persistent file-handle storage is optional and disabled by default. Set `NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES=true` in `.env.local` and restart the dev server/rebuild to store previously selected file handles in IndexedDB. IndexedDB stores handles only, never vault contents or passwords. The browser may still ask you to grant access again.
 - Secret fields, including titles and categories, are encrypted inside the vault payload.
@@ -32,10 +32,10 @@ Open http://localhost:3000.
 
 ## Important iOS workflow
 
-1. Create the vault. Safari downloads `my-vault.vault`.
+1. Create the vault. Safari downloads `my-vault.vault.json`.
 2. Use Share → Save to Files.
 3. To open it later, select the file through the app's file input.
-4. After editing, choose **Export encrypted vault** and save/replace the file in Files.
+4. After editing, choose **Save** and save/replace the `.vault.json` file in Files.
 
 Safari does not offer the same persistent direct overwrite API as desktop Chromium browsers. The app therefore uses import/export on iOS.
 

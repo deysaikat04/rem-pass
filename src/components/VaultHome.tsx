@@ -464,7 +464,7 @@ export default function VaultHome() {
                 : "Confirm access";
 
     return (
-      <main className={`mx-auto w-full max-w-5xl px-3 pt-6 pb-16 sm:px-6 sm:py-8 ${hasUnsavedChanges ? "pb-28" : ""}`}>
+      <main className={`safe-area-top mx-auto w-full max-w-5xl px-3 pt-6 pb-16 sm:px-6 sm:py-8 ${hasUnsavedChanges ? "pb-28" : ""}`}>
         <header className="mb-6 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -733,8 +733,8 @@ export default function VaultHome() {
   }
 
   return (
-    <main className="relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
-      <div className="fixed right-4 top-4 z-10"><ThemeToggle /></div>
+    <main className="safe-area-top relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+      <div className="safe-area-fixed-top fixed right-4 top-4 z-10"><ThemeToggle /></div>
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <div className="brand-mark mx-auto">S</div>
@@ -810,7 +810,7 @@ export default function VaultHome() {
               <span className="inline-flex items-center gap-2"><Icon name="upload" />Or import a `.vault` file</span>
               <input
                 type="file"
-                accept=".vault,application/json"
+                accept=".vault,.vault.json,.json,application/json"
                 disabled={busy || password.length < 12}
                 className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:font-medium"
                 onChange={(event) => {
@@ -824,7 +824,7 @@ export default function VaultHome() {
           <input
             ref={recentFileInput}
             type="file"
-            accept=".vault,application/json"
+            accept=".vault,.vault.json,.json,application/json"
             className="hidden"
             tabIndex={-1}
             aria-hidden="true"
