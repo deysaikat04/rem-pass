@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
 import Toast from "./Toast";
 import Icon from "./Icon";
+import ThemeToggle from "./ThemeToggle";
 import type { ToastMessage, ToastTone } from "./Toast";
 import { VaultService } from "@/services/vault/vault-service";
 import {
@@ -473,16 +474,19 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={lockVault}
-            aria-label="Log out"
-            title="Log out"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300"
-          >
-            <Icon name="logOut" className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <ThemeToggle />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={lockVault}
+              aria-label="Log out"
+              title="Log out"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+              <Icon name="logOut" className="h-5 w-5" />
+            </button>
+          </div>
         </header>
 
         <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
@@ -729,7 +733,8 @@ export default function VaultHome() {
   }
 
   return (
-    <main className="flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+    <main className="relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+      <div className="fixed right-4 top-4 z-10"><ThemeToggle /></div>
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <div className="brand-mark mx-auto">S</div>

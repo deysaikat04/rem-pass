@@ -6,6 +6,10 @@
   color-scheme: light;
 }
 
+html.dark {
+  color-scheme: dark;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -41,6 +45,134 @@ button:disabled {
   color: #344054;
   font-size: 13px;
   font-weight: 600;
+}
+
+html.dark body {
+  background: #0b1020;
+  color: #e5e7eb;
+}
+
+html.dark .card,
+html.dark .bg-white {
+  border-color: #334155;
+  background-color: #111827;
+  color: #e5e7eb;
+}
+
+html.dark .field {
+  border-color: #475569;
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+html.dark .field::placeholder {
+  color: #94a3b8;
+}
+
+html.dark .field-label {
+  color: #cbd5e1;
+}
+
+html.dark .button-secondary {
+  border-color: #475569;
+  background-color: #1e293b;
+  color: #e2e8f0;
+}
+
+html.dark .button-secondary:hover:not(:disabled) {
+  background-color: #334155;
+}
+
+html.dark .button-small {
+  border-color: #475569;
+  color: #cbd5e1;
+}
+
+html.dark .bg-slate-50 {
+  background-color: #1e293b;
+}
+
+html.dark .bg-slate-100 {
+  background-color: #1f2937;
+}
+
+html.dark .bg-slate-200 {
+  background-color: #334155;
+}
+
+html.dark .bg-slate-300 {
+  background-color: #475569;
+}
+
+html.dark button.bg-slate-900,
+html.dark button.button-primary:not(.bg-rose-700) {
+  background-color: #e2e8f0;
+  color: #0f172a;
+}
+
+html.dark .text-slate-900 {
+  color: #f8fafc;
+}
+
+html.dark .text-slate-100 {
+  color: #f1f5f9;
+}
+
+html.dark .text-slate-700 {
+  color: #e2e8f0;
+}
+
+html.dark .text-slate-600,
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #a7b3c5;
+}
+
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-300,
+html.dark .border-slate-700,
+html.dark .border-slate-900 {
+  border-color: #334155;
+}
+
+html.dark .bg-emerald-50 {
+  border-color: #065f46;
+  background-color: #052e2b;
+  color: #a7f3d0;
+}
+
+html.dark .text-emerald-900 {
+  color: #a7f3d0;
+}
+
+html.dark .bg-amber-50,
+html.dark .bg-orange-50 {
+  border-color: #9a3412;
+  background-color: #431407;
+  color: #fed7aa;
+}
+
+html.dark .text-amber-700,
+html.dark .text-orange-950 {
+  color: #fdba74;
+}
+
+html.dark .bg-rose-50 {
+  border-color: #9f1239;
+  background-color: #4c0519;
+  color: #fecdd3;
+}
+
+html.dark .text-rose-700,
+html.dark .text-rose-600 {
+  color: #fda4af;
+}
+
+html.dark .save-bar .button-secondary {
+  border-color: #fff;
+  background-color: #fff;
+  color: #0f172a;
 }
 
 .field {
