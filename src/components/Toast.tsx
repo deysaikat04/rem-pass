@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import Icon from "./Icon";
 
 export type ToastTone = "success" | "warning" | "error";
 
@@ -40,8 +41,8 @@ export default function Toast({
       >
         <span aria-hidden="true" className="mt-0.5 font-bold">{toast.tone === "success" ? "✓" : toast.tone === "warning" ? "!" : "×"}</span>
         <p className="min-w-0 flex-1 break-words">{toast.text}</p>
-        <button type="button" onClick={() => onDismiss(toast.id)} className="-mr-1 -mt-1 min-h-8 min-w-8 rounded-md font-semibold" aria-label="Dismiss notification">
-          ×
+        <button type="button" onClick={() => onDismiss(toast.id)} className="-mr-1 -mt-1 inline-flex min-h-8 min-w-8 items-center justify-center rounded-md font-semibold" aria-label="Dismiss notification">
+          <Icon name="close" />
         </button>
       </div>
     </div>

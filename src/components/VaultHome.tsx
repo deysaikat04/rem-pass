@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
 import Toast from "./Toast";
+import Icon from "./Icon";
+import ThemeToggle from "./ThemeToggle";
 import type { ToastMessage, ToastTone } from "./Toast";
 import { VaultService } from "@/services/vault/vault-service";
 import {
@@ -463,7 +465,7 @@ export default function VaultHome() {
 
     return (
       <main className={`mx-auto w-full max-w-5xl px-3 pt-6 pb-16 sm:px-6 sm:py-8 ${hasUnsavedChanges ? "pb-28" : ""}`}>
-        <header className="mb-8 flex items-start justify-between gap-4">
+        <header className="mb-6 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <span className="brand-mark">S</span>
@@ -472,20 +474,19 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={lockVault}
-            aria-label="Log out"
-            title="Log out"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
-              <path d="M10 17l5-5-5-5" />
-              <path d="M15 12H3" />
-              <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
-            </svg>
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <ThemeToggle />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={lockVault}
+              aria-label="Log out"
+              title="Log out"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+              <Icon name="logOut" className="h-5 w-5" />
+            </button>
+          </div>
         </header>
 
         <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
@@ -524,8 +525,8 @@ export default function VaultHome() {
                   type="button"
                   aria-pressed={activeCategoryFilter === category}
                   onClick={() => setCategoryFilter(category)}
-                  className={`min-h-9 rounded-full px-4 text-sm font-medium transition ${activeCategoryFilter === category ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"}`}
-                >{category === "All" ? "All" : categoryFilterLabels[category]}</button>
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-4 text-sm font-medium transition ${activeCategoryFilter === category ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"}`}
+                ><Icon name={category === "All" ? "filter" : "tag"} />{category === "All" ? "All" : categoryFilterLabels[category]}</button>
               ))}
             </div>
           )}
@@ -545,7 +546,7 @@ export default function VaultHome() {
                   }}
                   className="button-small"
                   aria-label={`Edit ${secret.title}`}
-                >Edit</button>
+                ><Icon name="edit" />Edit</button>
               </div>
               {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
               <div className="mt-2 min-w-0">
@@ -559,8 +560,8 @@ export default function VaultHome() {
                     } else {
                       void requestGate("reveal", secret.id);
                     }
-                  }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                  <button className="button-primary" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                  }}><Icon name={showValues[secret.id] ? "eyeOff" : "eye"} />{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                  <button className="button-primary" onClick={() => void requestGate("copy", secret.id)}><Icon name="copy" />Copy</button>
                 </div>
               </div>
               {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
@@ -579,7 +580,7 @@ export default function VaultHome() {
           aria-label="Add a secret"
           className={`fixed right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:right-8 ${hasUnsavedChanges ? "bottom-24 sm:bottom-24" : "bottom-5 sm:bottom-8"}`}
         >
-          <span aria-hidden="true">+</span>
+          <Icon name="plus" className="h-7 w-7" />
         </button>
 
         {isAddDialogOpen && (
@@ -611,7 +612,7 @@ export default function VaultHome() {
                 </p>
               </div>
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <button type="button" onClick={() => setDeleteCandidate(null)} className="button-secondary w-full sm:w-auto">Cancel</button>
+                <button type="button" onClick={() => setDeleteCandidate(null)} className="button-secondary w-full sm:w-auto"><Icon name="close" />Cancel</button>
                 <button
                   type="button"
                   onClick={() => {
@@ -620,7 +621,7 @@ export default function VaultHome() {
                     void requestGate("delete", id);
                   }}
                   className="button-primary w-full bg-rose-700 hover:bg-rose-800 sm:w-auto"
-                >Delete secret</button>
+                ><Icon name="trash" />Delete secret</button>
               </div>
             </div>
           </div>
@@ -696,18 +697,19 @@ export default function VaultHome() {
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 {shownGateAction !== "setup" && shownGateAction !== "reset" ? (
                   <button type="button" onClick={beginAccessPasswordReset} className="min-h-10 self-start text-left text-sm text-slate-500 hover:underline">
-                    Forgot PIN? Reset with master password
+                    <Icon name="key" />Forgot PIN? Reset with master password
                   </button>
                 ) : <span />}
                 <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
                   {shownGateAction !== "setup" && (
-                    <button type="button" onClick={cancelGate} className="button-secondary flex-1 sm:flex-none">Cancel</button>
+                    <button type="button" onClick={cancelGate} className="button-secondary flex-1 sm:flex-none"><Icon name="close" />Cancel</button>
                   )}
                   <button
                     type="submit"
                     disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && (gatePassword.length < 6 || gatePassword !== gateConfirmation))}
                     className="button-primary flex-1 sm:flex-none"
                   >
+                    <Icon name={shownGateAction === "setup" || shownGateAction === "reset" ? "key" : "check"} />
                     {busy ? "Checking..." : shownGateAction === "setup" ? "Create PIN" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
                   </button>
                 </div>
@@ -720,7 +722,7 @@ export default function VaultHome() {
             <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
               <p className="min-w-0 truncate text-sm font-medium text-white"><span aria-hidden="true" className="mr-2 inline-block h-2 w-2 rounded-full bg-amber-400" />Unsaved changes</p>
               <button type="button" disabled={busy} onClick={() => void saveVault()} className="button-secondary min-h-9 shrink-0 border-white bg-white px-5 py-1.5 text-slate-900">
-                {busy ? "Saving..." : "Save"}
+                <Icon name="save" />{busy ? "Saving..." : "Save"}
               </button>
             </div>
           </div>
@@ -731,7 +733,8 @@ export default function VaultHome() {
   }
 
   return (
-    <main className="flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+    <main className="relative flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
+      <div className="fixed right-4 top-4 z-10"><ThemeToggle /></div>
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <div className="brand-mark mx-auto">S</div>
@@ -759,17 +762,17 @@ export default function VaultHome() {
                       onClick={() => selectRecentVault(vault.vaultId)}
                       className={`min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-sm ${selectedRecentVaultId === vault.vaultId ? "border-slate-900 bg-slate-50 font-medium" : "border-slate-200"}`}
                     >
-                      <span className="block truncate">{vault.name}</span>
+                      <span className="flex min-w-0 items-center gap-2"><Icon name="vault" className="h-4 w-4 shrink-0" /><span className="block truncate">{vault.name}</span></span>
                       {selectedRecentVaultId === vault.vaultId && <span className="text-xs text-slate-500">Selected by default</span>}
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => forgetRecentVault(vault.vaultId)}
-                      className="min-h-11 min-w-12 px-2 text-xs text-slate-500 hover:underline"
+                      className="inline-flex min-h-11 min-w-12 items-center justify-center gap-1 px-2 text-xs text-slate-500 hover:underline"
                       aria-label={`Remove ${vault.name} from recent vaults`}
                     >
-                      Forget
+                      <Icon name="trash" />Forget
                     </button>
                   </li>
                 ))}
@@ -796,15 +799,15 @@ export default function VaultHome() {
           </label>
 
           <button disabled={busy || password.length < 12} onClick={createVault} className="button-primary w-full">
-            {busy ? "Please wait..." : "Create new vault"}
+            <Icon name="plus" />{busy ? "Please wait..." : "Create new vault"}
           </button>
           <button disabled={busy || password.length < 12} onClick={openVault} className="button-secondary w-full">
-            {selectedRecentVaultId ? "Unlock selected vault" : "Choose an existing vault"}
+            <Icon name={selectedRecentVaultId ? "key" : "folderOpen"} />{selectedRecentVaultId ? "Unlock selected vault" : "Choose an existing vault"}
           </button>
 
           <div className="border-t border-slate-100 pt-4">
             <label className="field-label">
-              Or import a `.vault` file
+              <span className="inline-flex items-center gap-2"><Icon name="upload" />Or import a `.vault` file</span>
               <input
                 type="file"
                 accept=".vault,application/json"
