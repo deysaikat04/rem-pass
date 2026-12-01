@@ -1,3 +1,8 @@
+import {
+  getPersistentFileHandle,
+  PERSIST_FILE_HANDLES_ENABLED
+} from "./persistent-file-handles";
+
 const VAULT_TYPES = [
   {
     description: "Encrypted Secret Vault",
@@ -26,6 +31,28 @@ export async function openPhysicalVault(): Promise<VaultFileHandle | null> {
   });
 
   return handle ?? null;
+}
+
+export async function openRememberedPhysicalVault(vaultId: string): Promise<VaultFileHandle | null> {
+  if (!PERSIST_FILE_HANDLES_ENABLED) return null;
+
+  try {
+    const handle = await getPersistentFileHandle(vaultId);
+    if (!handle) return null;
+    if (!handle.queryPermission && !handle.requestPermission) return handle;
+
+    const options = { mode: "readwrite" as const };
+    if (handle.queryPermission && (await handle.queryPermission(options)) === "granted") {
+      return handle;
+    }
+    if (handle.requestPermission && (await handle.requestPermission(options)) === "granted") {
+      return handle;
+    }
+  } catch {
+    // Fall back to the normal file picker if this handle is stale or access is denied.
+  }
+
+  return null;
 }
 
 export async function ensureWritePermission(handle: VaultFileHandle): Promise<boolean> {

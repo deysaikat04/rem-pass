@@ -1,22 +1,39 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import SecretForm from "./SecretForm";
+import Toast from "./Toast";
+import type { ToastMessage, ToastTone } from "./Toast";
 import { VaultService } from "@/services/vault/vault-service";
 import {
   createPhysicalVault,
   openPhysicalVault,
+  openRememberedPhysicalVault,
   readPhysicalVault,
   writePhysicalVault,
   ensureWritePermission,
   downloadVaultFile
 } from "@/services/storage/file-storage";
-import type { Secret } from "@/types/vault";
+import type { Secret, SecretCategory } from "@/types/vault";
 import {
   readRecentVaults,
   writeRecentVaults,
   type RecentVault
 } from "@/services/storage/recent-vaults";
+import { setSkipPinPrompts as persistSkipPinPrompts, shouldSkipPinPrompts } from "@/services/storage/pin-preferences";
+import { deletePersistentFileHandle, savePersistentFileHandle } from "@/services/storage/persistent-file-handles";
+
+type GateAction = "setup" | "reveal" | "delete" | "copy" | "reset";
+
+const categoryFilterLabels: Record<SecretCategory, string> = {
+  Password: "Passwords",
+  "API Key": "API Keys",
+  Database: "Databases",
+  "SSH Key": "SSH Keys",
+  "Private Note": "Notes",
+  Other: "Other"
+};
 
 export default function VaultHome() {
   const service = useRef(new VaultService());
@@ -25,14 +42,36 @@ export default function VaultHome() {
   const expectedVaultIdForImport = useRef<string | null>(null);
 
   const [screen, setScreen] = useState<"home" | "dashboard">("home");
+  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [editingSecret, setEditingSecret] = useState<Secret | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<Secret | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [password, setPassword] = useState("");
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<SecretCategory | "All">("All");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [showValues, setShowValues] = useState<Record<string, boolean>>({});
   const [recentVaults, setRecentVaults] = useState<RecentVault[]>([]);
   const [selectedRecentVaultId, setSelectedRecentVaultId] = useState<string | null>(null);
+  const [gateAction, setGateAction] = useState<GateAction | null>(null);
+  const [gatePassword, setGatePassword] = useState("");
+  const [gateConfirmation, setGateConfirmation] = useState("");
+  const [resetMasterPassword, setResetMasterPassword] = useState("");
+  const [gateError, setGateError] = useState("");
+  const [pendingSecretId, setPendingSecretId] = useState<string | null>(null);
+  const [skipPinPrompts, setSkipPinPrompts] = useState(false);
+  const gateResolver = useRef<((authorized: boolean) => void) | null>(null);
+  const resumeActionAfterReset = useRef<GateAction | null>(null);
+
+  function showToast(text: string, tone: ToastTone = "success") {
+    setToast({ id: Date.now(), text, tone });
+  }
+
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => current?.id === id ? null : current);
+  }, []);
 
   useEffect(() => {
     const saved = readRecentVaults();
@@ -61,16 +100,146 @@ export default function VaultHome() {
     setRecentVaults(nextVaults);
     setSelectedRecentVaultId(nextSelectedId);
     writeRecentVaults({ vaults: nextVaults, selectedVaultId: nextSelectedId });
+    void deletePersistentFileHandle(vaultId);
+  }
+
+  function requestGate(action: Exclude<GateAction, "setup" | "reset">, secretId?: string): Promise<boolean> {
+    if (!service.current.hasAccessPin || gateResolver.current) return Promise.resolve(false);
+    if (skipPinPrompts) {
+      applyAuthorizedAction(action, secretId);
+      return Promise.resolve(true);
+    }
+    setPendingSecretId(secretId ?? null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setGateError("");
+    setGateAction(action);
+    return new Promise((resolve) => {
+      gateResolver.current = resolve;
+    });
+  }
+
+  function finishGate(authorized: boolean) {
+    const resolve = gateResolver.current;
+    gateResolver.current = null;
+    setGateAction(null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+    setPendingSecretId(null);
+    resolve?.(authorized);
+  }
+
+  function applyAuthorizedAction(action: Exclude<GateAction, "setup" | "reset">, secretId = pendingSecretId) {
+    if (action === "reveal" && secretId) {
+      setShowValues((old) => ({ ...old, [secretId]: true }));
+    } else if (action === "delete" && secretId) {
+      service.current.deleteSecret(secretId);
+      setHasUnsavedChanges(true);
+      setSecrets(service.current.getSecrets());
+      setShowValues((old) => {
+        const next = { ...old };
+        delete next[secretId];
+        return next;
+      });
+      showToast("Secret deleted. Save the vault to persist the change.");
+    } else if (action === "copy" && secretId) {
+      const secret = service.current.getSecrets().find((item) => item.id === secretId);
+      if (secret?.password) {
+        void navigator.clipboard.writeText(secret.password)
+          .then(() => showToast("Secret copied. Remember to clear your clipboard."))
+          .catch(() => showToast("Clipboard access is unavailable in this browser.", "error"));
+      }
+    }
+  }
+
+  async function submitGate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const action = gateAction ?? (service.current.hasAccessPin ? null : "setup");
+    if (!action) return;
+
+    if (action === "setup" || action === "reset") {
+      if (gatePassword !== gateConfirmation) {
+        setGateError("The PINs do not match.");
+        return;
+      }
+      if (gatePassword.length < 6) {
+        setGateError("Use a PIN with at least 6 characters.");
+        return;
+      }
+    }
+
+    setBusy(true);
+    setGateError("");
+    try {
+      if (action === "setup") {
+        setGateAction("setup");
+        await service.current.setAccessPin(gatePassword);
+        const persistenceMessage = await persistVault();
+        showToast(`PIN created. ${persistenceMessage}`, persistenceMessage.includes("instead") || persistenceMessage.includes("export") ? "warning" : "success");
+        setGateAction(null);
+        setGatePassword("");
+        setGateConfirmation("");
+        return;
+      }
+
+      if (action === "reset") {
+        await service.current.resetAccessPin(resetMasterPassword, gatePassword);
+        const persistenceMessage = await persistVault();
+        const resumeAction = resumeActionAfterReset.current;
+        resumeActionAfterReset.current = null;
+        if (resumeAction && resumeAction !== "setup" && resumeAction !== "reset") {
+          applyAuthorizedAction(resumeAction);
+        }
+        finishGate(true);
+        showToast(`PIN reset. ${persistenceMessage}`, persistenceMessage.includes("instead") || persistenceMessage.includes("export") ? "warning" : "success");
+        return;
+      }
+
+      if (!(await service.current.verifyAccessPin(gatePassword))) {
+        setGateError("That PIN is incorrect.");
+        return;
+      }
+      applyAuthorizedAction(action);
+      finishGate(true);
+    } catch (error) {
+      setGateError(error instanceof Error ? error.message : "Could not verify the PIN.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function beginAccessPasswordReset() {
+    if (gateAction && gateAction !== "setup" && gateAction !== "reset") {
+      resumeActionAfterReset.current = gateAction;
+    }
+    setGateAction("reset");
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+  }
+
+  function cancelGate() {
+    if (gateAction === "reset" && resumeActionAfterReset.current) {
+      setGateAction(resumeActionAfterReset.current);
+      resumeActionAfterReset.current = null;
+      setGatePassword("");
+      setResetMasterPassword("");
+      setGateError("");
+      return;
+    }
+    finishGate(false);
   }
 
   async function createVault() {
     if (password.length < 12) {
-      setMessage("Use a master password with at least 12 characters.");
+      showToast("Use a master password with at least 12 characters.", "warning");
       return;
     }
 
     setBusy(true);
-    setMessage("");
     try {
       // Open the picker during the user gesture, before asynchronous KDF work.
       const handle = await createPhysicalVault();
@@ -79,27 +248,29 @@ export default function VaultHome() {
       fileHandle.current = handle;
       if (handle) {
         await writePhysicalVault(handle, content);
-        setMessage("Vault created and saved to your selected location.");
+        showToast("Vault created and saved to your selected location.");
       } else {
         downloadVaultFile(content);
-        setMessage("Vault download started. Save it in Files or your chosen folder.");
+        showToast("Vault download started. Save it in Files or your chosen folder.", "warning");
       }
 
-      rememberVault(service.current.getVaultId(), handle?.name ?? "my-vault.vault");
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, handle?.name ?? "my-vault.vault");
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      if (handle) await savePersistentFileHandle(vaultId, handle);
 
       setPassword("");
       setSecrets([]);
       setScreen("dashboard");
     } catch (error) {
       service.current.lock();
-      setMessage(error instanceof Error ? error.message : "Could not create vault.");
+      showToast(error instanceof Error ? error.message : "Could not create vault.", "error");
     } finally {
       setBusy(false);
     }
   }
 
   async function openVault() {
-    setMessage("");
     if (!window.showOpenFilePicker) {
       expectedVaultIdForImport.current = selectedRecentVaultId;
       recentFileInput.current?.click();
@@ -108,21 +279,55 @@ export default function VaultHome() {
 
     setBusy(true);
     try {
-      const handle = await openPhysicalVault();
-      if (!handle) return;
+      let handle = selectedRecentVaultId
+        ? await openRememberedPhysicalVault(selectedRecentVaultId)
+        : null;
+      let content: string | null = null;
 
-      const content = await readPhysicalVault(handle);
-      await service.current.unlock(content, password, selectedRecentVaultId);
+      if (handle) {
+        try {
+          content = await readPhysicalVault(handle);
+        } catch {
+          await deletePersistentFileHandle(selectedRecentVaultId!);
+          handle = null;
+        }
+      }
+
+      if (handle && content !== null) {
+        try {
+          await service.current.unlock(content, password, selectedRecentVaultId);
+        } catch (error) {
+          if (error instanceof Error && error.message === "That is not the selected recent vault file.") {
+            service.current.lock();
+            await deletePersistentFileHandle(selectedRecentVaultId!);
+            handle = null;
+          } else {
+            throw error;
+          }
+        }
+      }
+
+      if (!handle) {
+        handle = await openPhysicalVault();
+        if (!handle) return;
+        content = await readPhysicalVault(handle);
+        await service.current.unlock(content, password, selectedRecentVaultId);
+      }
+
+      if (!handle) return;
       fileHandle.current = handle;
-      rememberVault(service.current.getVaultId(), handle.name);
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, handle.name);
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      await savePersistentFileHandle(vaultId, handle);
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
-      setMessage("Vault unlocked.");
+      showToast("Vault unlocked.");
     } catch (error) {
       service.current.lock();
       fileHandle.current = null;
-      setMessage(error instanceof Error ? error.message : "Could not open vault.");
+      showToast(error instanceof Error ? error.message : "Could not open vault.", "error");
     } finally {
       setBusy(false);
     }
@@ -130,86 +335,135 @@ export default function VaultHome() {
 
   async function openImportedFile(file: File, expectedVaultId: string | null = null) {
     setBusy(true);
-    setMessage("");
     try {
       const content = await file.text();
       await service.current.unlock(content, password, expectedVaultId);
       fileHandle.current = null;
-      rememberVault(service.current.getVaultId(), file.name);
+      const vaultId = service.current.getVaultId();
+      rememberVault(vaultId, file.name);
+      setSkipPinPrompts(shouldSkipPinPrompts(vaultId));
+      await deletePersistentFileHandle(vaultId);
       setSecrets(service.current.getSecrets());
       setPassword("");
       setScreen("dashboard");
-      setMessage("Vault unlocked. Export a new encrypted file after making changes.");
+      showToast("Vault unlocked. Export a new encrypted file after making changes.", "warning");
     } catch (error) {
       service.current.lock();
-      setMessage(error instanceof Error ? error.message : "Could not unlock vault.");
+      showToast(error instanceof Error ? error.message : "Could not unlock vault.", "error");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function persistVault(): Promise<string> {
+    const content = await service.current.save();
+    const handle = fileHandle.current;
+
+    if (handle) {
+      const permitted = await ensureWritePermission(handle);
+      if (!permitted) {
+        downloadVaultFile(content);
+        setHasUnsavedChanges(false);
+        return "Write permission was not granted; an encrypted export was downloaded instead.";
+      }
+      await writePhysicalVault(handle, content);
+      setHasUnsavedChanges(false);
+      return "Vault saved successfully.";
+    }
+
+    downloadVaultFile(content);
+    setHasUnsavedChanges(false);
+    return "An encrypted export started. Save it and replace your previous file.";
   }
 
   async function saveVault() {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
-    setMessage("");
     try {
-      const content = await service.current.save();
-      const handle = fileHandle.current;
-
-      if (handle) {
-        const permitted = await ensureWritePermission(handle);
-        if (!permitted) {
-          downloadVaultFile(content);
-          setMessage("Write permission was not granted. An encrypted export was downloaded instead.");
-        } else {
-          await writePhysicalVault(handle, content);
-          setMessage("Vault saved successfully.");
-        }
-      } else {
-        downloadVaultFile(content);
-        setMessage("Encrypted vault export started. Save it and replace your previous file.");
-      }
+      const result = await persistVault();
+      showToast(result, result.includes("instead") || result.includes("export") ? "warning" : "success");
+      return true;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.");
+      showToast(error instanceof Error ? error.message : "Save failed. Your in-memory changes remain open.", "error");
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
-  function addSecret(secret: Secret) {
-    service.current.addSecret(secret);
+  async function addSecret(secret: Secret): Promise<boolean> {
+    if (!service.current.hasAccessPin) return false;
+    if (editingSecret) {
+      service.current.updateSecret(secret);
+      showToast("Secret updated. Save the vault to persist your changes.");
+    } else {
+      service.current.addSecret(secret);
+      showToast("New secret added. Save the vault to persist your changes.");
+    }
+    setHasUnsavedChanges(true);
     setSecrets(service.current.getSecrets());
-    setMessage("Secret added. Save the vault to persist your changes.");
+    return true;
   }
 
-  function deleteSecret(id: string) {
-    if (!window.confirm("Delete this secret? Save the vault to persist the change.")) return;
-    service.current.deleteSecret(id);
-    setSecrets(service.current.getSecrets());
-    setMessage("Secret deleted. Save the vault to persist your changes.");
+  function closeSecretDialog() {
+    setIsAddDialogOpen(false);
+    setEditingSecret(null);
+  }
+
+  function requestSecretDeletion(secret: Secret) {
+    closeSecretDialog();
+    setDeleteCandidate(secret);
   }
 
   function lockVault() {
+    gateResolver.current?.(false);
+    gateResolver.current = null;
+    resumeActionAfterReset.current = null;
+    setGateAction(null);
+    setGatePassword("");
+    setGateConfirmation("");
+    setResetMasterPassword("");
+    setGateError("");
+    setPendingSecretId(null);
+    setSkipPinPrompts(false);
     service.current.lock();
     fileHandle.current = null;
     setSecrets([]);
     setPassword("");
     setSearch("");
+    setCategoryFilter("All");
     setShowValues({});
     setScreen("home");
-    setMessage("Vault locked.");
+    setIsAddDialogOpen(false);
+    setEditingSecret(null);
+    setDeleteCandidate(null);
+    setHasUnsavedChanges(false);
+    showToast("Vault locked.");
   }
 
+  const presentCategories = Array.from(new Set(secrets.map((secret) => secret.category)));
+  const showCategoryFilters = secrets.length > 0;
+  const activeCategoryFilter = presentCategories.includes(categoryFilter as SecretCategory) ? categoryFilter : "All";
   const filtered = secrets.filter((secret) =>
     `${secret.title} ${secret.category} ${secret.username ?? ""}`
       .toLowerCase()
-      .includes(search.toLowerCase())
+      .includes(search.toLowerCase()) &&
+    (!showCategoryFilters || activeCategoryFilter === "All" || secret.category === activeCategoryFilter)
   );
 
   if (screen === "dashboard") {
+    const activeVaultId = service.current.getVaultId();
+    const shownGateAction = gateAction ?? (service.current.hasAccessPin ? null : "setup");
+    const gateTitle = shownGateAction === "setup" ? "Create a PIN"
+      : shownGateAction === "reset" ? "Reset the PIN"
+          : shownGateAction === "reveal" ? "Confirm revealing this secret"
+            : shownGateAction === "delete" ? "Confirm deleting this secret"
+              : shownGateAction === "copy" ? "Confirm copying this secret"
+                : "Confirm access";
+
     return (
-      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+      <main className={`mx-auto w-full max-w-5xl px-3 pt-6 pb-16 sm:px-6 sm:py-8 ${hasUnsavedChanges ? "pb-28" : ""}`}>
+        <header className="mb-8 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <span className="brand-mark">S</span>
@@ -218,90 +472,266 @@ export default function VaultHome() {
             <h1 className="mt-4 text-3xl font-bold tracking-tight">Your vault</h1>
             <p className="mt-1 text-sm text-slate-500">{secrets.length} saved {secrets.length === 1 ? "secret" : "secrets"}</p>
           </div>
-          <button onClick={lockVault} className="button-secondary">Lock vault <span aria-hidden>↗</span></button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={lockVault}
+            aria-label="Log out"
+            title="Log out"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-300"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
+              <path d="M10 17l5-5-5-5" />
+              <path d="M15 12H3" />
+              <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
+            </svg>
+          </button>
         </header>
 
-        <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-          <strong>Encrypted local file.</strong> Your secrets are encrypted in the browser before they are written to your selected vault file. This app does not upload vault contents to a server.
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          <strong>Encrypted in your browser.</strong> This app never uploads vault contents.
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[1.15fr_.85fr]">
-          <section className="space-y-5">
-            <div className="card">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-semibold">Saved secrets</h2>
-                  <p className="text-sm text-slate-500">Search by title, category or username.</p>
+        <div className="mb-6 rounded-xl border border-slate-200 bg-white p-4">
+          <label className="flex items-start gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={skipPinPrompts}
+              disabled={busy}
+              onChange={(event) => {
+                const skip = event.target.checked;
+                setSkipPinPrompts(skip);
+                persistSkipPinPrompts(activeVaultId, skip);
+              }}
+              className="mt-1"
+            />
+            <span>Don’t ask for the PIN before revealing, copying, or deleting secrets on this device.</span>
+          </label>
+          {skipPinPrompts && (
+            <p className="mt-2 pl-6 text-xs leading-5 text-amber-700">
+              With this enabled, anyone using the unlocked vault can reveal, copy, or delete secrets without the PIN.
+            </p>
+          )}
+        </div>
+
+        <section className="mx-auto w-full space-y-3">
+          <input className="field w-full" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." aria-label="Search secrets" />
+          {showCategoryFilters && (
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter secrets by category">
+              {(["All", ...presentCategories] as Array<SecretCategory | "All">).map((category) => (
+                <button
+                  key={category}
+                  type="button"
+                  aria-pressed={activeCategoryFilter === category}
+                  onClick={() => setCategoryFilter(category)}
+                  className={`min-h-9 rounded-full px-4 text-sm font-medium transition ${activeCategoryFilter === category ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700 hover:bg-slate-300"}`}
+                >{category === "All" ? "All" : categoryFilterLabels[category]}</button>
+              ))}
+            </div>
+          )}
+          {filtered.length === 0 && <p className="rounded-xl bg-white p-5 text-center text-sm text-slate-500">{secrets.length === 0 ? "No secrets yet. Add your first secret using the + button." : "No secrets match your search or category."}</p>}
+          {filtered.map((secret) => (
+            <article key={secret.id} className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex gap-2">
+                  <h3 className="truncate font-semibold m-auto">{secret.title}</h3>
+                  <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
                 </div>
-                <input className="field max-w-xs" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search secrets..." />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSecret(secret);
+                    setIsAddDialogOpen(true);
+                  }}
+                  className="button-small"
+                  aria-label={`Edit ${secret.title}`}
+                >Edit</button>
               </div>
-              <div className="mt-4 space-y-3">
-                {filtered.length === 0 && <p className="rounded-lg bg-slate-50 p-5 text-center text-sm text-slate-500">No secrets found. Add your first secret using the form.</p>}
-                {filtered.map((secret) => (
-                  <article key={secret.id} className="rounded-xl border border-slate-200 p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="truncate font-semibold">{secret.title}</h3>
-                        <span className="mt-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">{secret.category}</span>
-                      </div>
-                      <button onClick={() => deleteSecret(secret.id)} className="text-xs font-medium text-rose-600 hover:underline">Delete</button>
-                    </div>
-                    {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
-                    <div className="mt-2 flex items-center gap-2">
-                      <code className="min-w-0 flex-1 truncate rounded-lg bg-slate-50 px-3 py-2 text-sm">
-                        {showValues[secret.id] ? secret.password : "••••••••••••"}
-                      </code>
-                      <button className="button-small" onClick={() => setShowValues((old) => ({ ...old, [secret.id]: !old[secret.id] }))}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
-                      <button className="button-small" onClick={async () => {
-                        if (!secret.password) return;
-                        try {
-                          await navigator.clipboard.writeText(secret.password);
-                          setMessage("Secret copied. Remember to clear your clipboard.");
-                        } catch {
-                          setMessage("Clipboard access is unavailable in this browser.");
-                        }
-                      }}>Copy</button>
-                    </div>
-                    {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
-                    {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
-                  </article>
-                ))}
+              {secret.username && <p className="mt-3 break-all text-sm text-slate-500">{secret.username}</p>}
+              <div className="mt-2 min-w-0">
+                <code className="block w-full break-all rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                  {showValues[secret.id] ? secret.password : "••••••••••••"}
+                </code>
+                <div className="mt-2 flex justify-end gap-2">
+                  <button className="button-secondary" onClick={() => {
+                    if (showValues[secret.id]) {
+                      setShowValues((old) => ({ ...old, [secret.id]: false }));
+                    } else {
+                      void requestGate("reveal", secret.id);
+                    }
+                  }}>{showValues[secret.id] ? "Hide" : "Reveal"}</button>
+                  <button className="button-primary" onClick={() => void requestGate("copy", secret.id)}>Copy</button>
+                </div>
+              </div>
+              {secret.url && <p className="mt-2 truncate text-xs text-slate-500">{secret.url}</p>}
+              {secret.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{secret.notes}</p>}
+            </article>
+          ))}
+        </section>
+
+        <button
+          type="button"
+          disabled={busy || !service.current.hasAccessPin}
+          onClick={() => {
+            setEditingSecret(null);
+            setIsAddDialogOpen(true);
+          }}
+          aria-label="Add a secret"
+          className={`fixed right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-3xl font-light leading-none text-white shadow-lg transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-50 sm:right-8 ${hasUnsavedChanges ? "bottom-24 sm:bottom-24" : "bottom-5 sm:bottom-8"}`}
+        >
+          <span aria-hidden="true">+</span>
+        </button>
+
+        {isAddDialogOpen && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="add-secret-title"
+              className="max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto sm:max-h-[calc(100dvh-2rem)]"
+            >
+              <SecretForm
+                key={editingSecret?.id ?? "new-secret"}
+                initialSecret={editingSecret ?? undefined}
+                onAdd={addSecret}
+                onCancel={closeSecretDialog}
+                onDelete={requestSecretDeletion}
+              />
+            </div>
+          </div>
+        )}
+
+        {deleteCandidate && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <div role="dialog" aria-modal="true" aria-labelledby="delete-secret-title" className="card w-full max-w-md space-y-4 shadow-2xl">
+              <div>
+                <h2 id="delete-secret-title" className="text-lg font-semibold">Delete this secret?</h2>
+                <p className="mt-2 break-words text-sm text-slate-600">
+                  Delete <strong>{deleteCandidate.title}</strong>? Save the vault to persist this change.
+                </p>
+              </div>
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button type="button" onClick={() => setDeleteCandidate(null)} className="button-secondary w-full sm:w-auto">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = deleteCandidate.id;
+                    setDeleteCandidate(null);
+                    void requestGate("delete", id);
+                  }}
+                  className="button-primary w-full bg-rose-700 hover:bg-rose-800 sm:w-auto"
+                >Delete secret</button>
               </div>
             </div>
-          </section>
+          </div>
+        )}
 
-          <aside className="space-y-5">
-            <SecretForm onAdd={addSecret} />
-            <div className="card">
-              <h2 className="font-semibold">Save your changes</h2>
-              <p className="mt-1 text-sm text-slate-500">Changes remain in memory until you save the encrypted vault file.</p>
-              <button disabled={busy} onClick={saveVault} className="button-primary mt-4 w-full">
-                {busy ? "Working..." : "Save encrypted vault"}
-              </button>
-              <button disabled={busy} onClick={() => downloadVaultFileFromCurrent()} className="button-secondary mt-2 w-full">
-                Export another copy
+        {shownGateAction && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+            <form
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="pin-title"
+              onSubmit={submitGate}
+              className="card max-h-[calc(100dvh-1.5rem)] w-full max-w-md space-y-4 overflow-y-auto shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
+            >
+              <div>
+                <h2 id="pin-title" className="text-lg font-semibold">{gateTitle}</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  {shownGateAction === "setup"
+                    ? "Create a separate PIN of at least 6 characters for revealing, copying, and deleting secrets. It must differ from your master password."
+                    : shownGateAction === "reset"
+                      ? "Verify your master password and choose a new PIN that differs from it."
+                      : "Enter the PIN you created for this vault."}
+                </p>
+              </div>
+
+              {shownGateAction === "reset" && (
+                <label className="field-label">
+                  Master password
+                  <input
+                    autoFocus
+                    required
+                    minLength={12}
+                    className="field"
+                    type="password"
+                    autoComplete="current-password"
+                    value={resetMasterPassword}
+                    onChange={(event) => setResetMasterPassword(event.target.value)}
+                  />
+                </label>
+              )}
+
+              <label className="field-label">
+                {shownGateAction === "setup" || shownGateAction === "reset" ? "New PIN" : "PIN"}
+                <input
+                  autoFocus={shownGateAction !== "reset"}
+                  required
+                  minLength={shownGateAction === "setup" || shownGateAction === "reset" ? 6 : undefined}
+                  className="field"
+                  type="password"
+                  autoComplete={shownGateAction === "setup" || shownGateAction === "reset" ? "new-password" : "off"}
+                  value={gatePassword}
+                  onChange={(event) => setGatePassword(event.target.value)}
+                />
+              </label>
+
+              {(shownGateAction === "setup" || shownGateAction === "reset") && (
+                <label className="field-label">
+                  Confirm PIN
+                  <input
+                    required
+                    minLength={6}
+                    className="field"
+                    type="password"
+                    autoComplete="new-password"
+                    value={gateConfirmation}
+                    onChange={(event) => setGateConfirmation(event.target.value)}
+                  />
+                </label>
+              )}
+
+              {gateError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{gateError}</p>}
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                {shownGateAction !== "setup" && shownGateAction !== "reset" ? (
+                  <button type="button" onClick={beginAccessPasswordReset} className="min-h-10 self-start text-left text-sm text-slate-500 hover:underline">
+                    Forgot PIN? Reset with master password
+                  </button>
+                ) : <span />}
+                <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
+                  {shownGateAction !== "setup" && (
+                    <button type="button" onClick={cancelGate} className="button-secondary flex-1 sm:flex-none">Cancel</button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy || ((shownGateAction === "setup" || shownGateAction === "reset") && (gatePassword.length < 6 || gatePassword !== gateConfirmation))}
+                    className="button-primary flex-1 sm:flex-none"
+                  >
+                    {busy ? "Checking..." : shownGateAction === "setup" ? "Create PIN" : shownGateAction === "reset" ? "Reset and continue" : "Continue"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+        {hasUnsavedChanges && (
+          <div className="save-bar fixed inset-x-0 bottom-0 z-20 border border-slate-700 bg-slate-900 text-white shadow-[0_-8px_24px_rgba(16,24,40,.12)]">
+            <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+              <p className="min-w-0 truncate text-sm font-medium text-white"><span aria-hidden="true" className="mr-2 inline-block h-2 w-2 rounded-full bg-amber-400" />Unsaved changes</p>
+              <button type="button" disabled={busy} onClick={() => void saveVault()} className="button-secondary min-h-9 shrink-0 border-white bg-white px-5 py-1.5 text-slate-900">
+                {busy ? "Saving..." : "Save"}
               </button>
             </div>
-          </aside>
-        </div>
-
-        {message && <p role="status" className="mt-5 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p>}
+          </div>
+        )}
+        <Toast toast={toast} onDismiss={dismissToast} />
       </main>
     );
   }
 
-  async function downloadVaultFileFromCurrent() {
-    try {
-      const content = await service.current.save();
-      downloadVaultFile(content);
-      setMessage("Encrypted export started.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Export failed.");
-    }
-  }
-
   return (
-    <main className="flex min-h-screen items-center justify-center px-4 py-12">
+    <main className="flex min-h-screen w-full items-center justify-center px-3 py-6 sm:px-4 sm:py-12">
       <section className="w-full max-w-md">
         <div className="mb-8 text-center">
           <div className="brand-mark mx-auto">S</div>
@@ -336,7 +766,7 @@ export default function VaultHome() {
                       type="button"
                       disabled={busy}
                       onClick={() => forgetRecentVault(vault.vaultId)}
-                      className="text-xs text-slate-500 hover:underline"
+                      className="min-h-11 min-w-12 px-2 text-xs text-slate-500 hover:underline"
                       aria-label={`Remove ${vault.name} from recent vaults`}
                     >
                       Forget
@@ -345,7 +775,9 @@ export default function VaultHome() {
                 ))}
               </ul>
               <p className="text-xs leading-5 text-slate-500">
-                Choose the matching vault file each time. The browser does not keep file access between visits.
+                    {process.env.NEXT_PUBLIC_ENABLE_PERSISTENT_FILE_HANDLES === "true"
+                      ? "The app will try to reopen this file; your browser may ask for permission again."
+                      : "Choose the matching vault file each time. File access is not remembered."}
               </p>
             </div>
           )}
@@ -403,12 +835,11 @@ export default function VaultHome() {
           />
         </div>
 
-        {message && <p role="status" className="mt-4 rounded-lg bg-white p-3 text-center text-sm text-slate-700 shadow-sm">{message}</p>}
-
         <p className="mt-6 text-center text-xs leading-5 text-slate-400">
           This MVP stores no secrets on a server. Keep a secure backup of your vault file. If you lose the file or master password, your secrets cannot be recovered.
         </p>
       </section>
+      <Toast toast={toast} onDismiss={dismissToast} />
     </main>
   );
 }

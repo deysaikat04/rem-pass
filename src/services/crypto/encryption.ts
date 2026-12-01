@@ -2,10 +2,16 @@ import { fromBase64, toBase64 } from "./encoding";
 
 const encoder = new TextEncoder();
 
+export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 export async function importAesKey(rawKey: Uint8Array): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     "raw",
-    rawKey,
+    toArrayBuffer(rawKey),
     { name: "AES-GCM" },
     false,
     ["encrypt", "decrypt"]
@@ -21,12 +27,12 @@ export async function encryptBytes(
   const ciphertext = await crypto.subtle.encrypt(
     {
       name: "AES-GCM",
-      iv,
-      additionalData,
+      iv: toArrayBuffer(iv),
+      additionalData: toArrayBuffer(additionalData),
       tagLength: 128
     },
     key,
-    plaintext
+    toArrayBuffer(plaintext)
   );
 
   return {
@@ -44,12 +50,12 @@ export async function decryptBytes(
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: fromBase64(iv),
-      additionalData,
+      iv: toArrayBuffer(fromBase64(iv)),
+      additionalData: toArrayBuffer(additionalData),
       tagLength: 128
     },
     key,
-    fromBase64(ciphertext)
+    toArrayBuffer(fromBase64(ciphertext))
   );
 
   return new Uint8Array(plaintext);
